@@ -450,7 +450,14 @@ $$("[data-version-filter]").forEach((button) => {
 $$("[data-version-select]").forEach((button) => {
   button.addEventListener("click", (event) => {
     event.preventDefault();
-    setVersion(button.dataset.versionSelect || "base", button);
+    /* No scroll anchor here: after switching version, jump to Screenshots. */
+    setVersion(button.dataset.versionSelect || "base");
+    const target = document.getElementById("screenshots");
+    if (target) {
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      target.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+      if (history.replaceState) history.replaceState(null, "", "#screenshots");
+    }
   });
 });
 
