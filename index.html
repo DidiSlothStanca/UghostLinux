@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="Ughost Linux Pumkin Night, a lightweight Linux remastering project based on Devuan. Education and Base ISOs, Ghost Without Host, low-end PC support, apps, screenshots, and requirements.">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0f0f11">
+  <meta property="og:title" content="Ughost Linux">
+  <meta property="og:description" content="Based On Devuan · x86_64. Ghost Without Host. Low End PC. Pumkin Night.">
+  <meta property="og:type" content="website">
+  <title>Ughost Linux</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="preconnect" href="https://cdnjs.cloudflare.com">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css" referrerpolicy="no-referrer">
+  <link rel="stylesheet" href="styles.css">
+  <script src="script.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <canvas id="night-canvas" class="night-canvas" aria-hidden="true"></canvas>
+
+  <header class="site-header" id="site-header">
+    <a class="brand" href="#top">
+      <span class="brand-copy brand-text"><strong>Ughost Linux</strong><small>Pumkin Night</small></span>
+    </a>
+
+    <button class="icon-button menu-toggle" id="menu-toggle" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="nav-links">
+      <span></span><span></span><span></span>
+    </button>
+
+    <nav class="site-nav" aria-label="Main navigation">
+      <ul class="nav-links" id="nav-links">
+        <li><a href="#versions">Versions</a></li>
+        <li><a href="#apps">Applications</a></li>
+        <li><a href="#screenshots">Screenshots</a></li>
+        <li><a href="#requirements">Requirements</a></li>
+        <li><a href="#philosophy">Philosophy</a></li>
+      </ul>
+    </nav>
+
+    <button class="icon-button theme-toggle" id="theme-toggle" type="button" aria-label="Activate light mode" title="Activate light mode">
+      <i class="fa-solid fa-moon" aria-hidden="true"></i>
+    </button>
+  </header>
+
+  <main id="main">
+    <section class="hero section" id="top" aria-labelledby="hero-title">
+      <div class="hero-copy reveal">
+        <p class="eyebrow">Based On Devuan · x86_64</p>
+        <h1 id="hero-title">Ughost Linux <span>Pumkin Night</span></h1>
+        <p class="lead">
+          A lightweight Devuan-based GNU/Linux remastering project for older computers.
+          Choose one of two ISO editions: <strong>Education</strong> or <strong>Base</strong>.
+        </p>
+        <p class="codename"><span>Codename</span> Pumkin Night · Pumpkin Night atmosphere, warm orange accents, and dark purple details.</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#versions">Choose ISO version</a>
+          <a class="btn btn-secondary" href="#screenshots">Browse screenshots</a>
+        </div>
+        <ul class="hero-tags" aria-label="Highlights">
+          <li>Ghost Without Host</li>
+          <li>Low End PC</li>
+          <li>Education &amp; Base</li>
+          <li>Pumkin Night</li>
+        </ul>
+      </div>
+
+      <div class="hero-visual reveal" aria-label="Ughost Linux desktop screenshot">
+        <div class="window-frame">
+          <div class="window-bar" aria-hidden="true"><i></i><i></i><i></i><span>Ughost Linux — Pumkin Night</span></div>
+          <img src="screenshots/desktop.png" alt="Ughost Linux desktop screenshot" width="1280" height="800" fetchpriority="high">
+        </div>
+        <p class="floating-note note-a" aria-hidden="true"><i class="fa-solid fa-moon"></i><span>Pumkin Night</span></p>
+        <p class="floating-note note-b" aria-hidden="true">Ghost Without Host</p>
+      </div>
+    </section>
+
+    <section class="section philosophy" id="philosophy" aria-labelledby="philosophy-title">
+      <div class="section-heading reveal">
+        <p class="section-kicker">Ughost Philosophy</p>
+        <h2 id="philosophy-title">Ghost Without Host</h2>
+        <p>
+          “The system looks for media it can run from and can run on many computers.”
+          Ughost Linux is aimed at low-end PCs, older hardware, portable media, and simple reuse of existing computers.
+        </p>
+      </div>
+
+      <div class="feature-grid">
+        <article class="feature-card reveal">
+          <span class="feature-icon" aria-hidden="true"><i class="fa-solid fa-compact-disc"></i></span>
+          <h3>Portable by design</h3>
+          <p>Find media it can run from and use the system on many computers.</p>
+        </article>
+        <article class="feature-card reveal">
+          <span class="feature-icon" aria-hidden="true"><i class="fa-solid fa-microchip"></i></span>
+          <h3>Low End PC</h3>
+          <p>Support computers with modest processors, limited memory, and older storage while remaining GNU/Linux.</p>
+        </article>
+        <article class="feature-card reveal">
+          <span class="feature-icon" aria-hidden="true"><i class="fa-solid fa-screwdriver-wrench"></i></span>
+          <h3>Central configuration</h3>
+          <p>Ughost Control Center handles theme, desktop, taskbar, screen size, binding keys, autostart, and app language.</p>
+        </article>
+        <article class="feature-card reveal">
+          <span class="feature-icon" aria-hidden="true"><i class="fa-solid fa-boxes-stacked"></i></span>
+          <h3>Flatpak + Devuan</h3>
+          <p>Ughost Software Center can manage Flatpak store applications and Devuan repositories through a graphical interface.</p>
+        </article>
+        <article class="feature-card reveal">
+          <span class="feature-icon" aria-hidden="true"><i class="fa-solid fa-power-off"></i></span>
+          <h3>nonsystemd</h3>
+          <p>Ughost Linux uses sysvinit rather than systemd, keeping initialization lightweight and independent.</p>
+        </article>
+        <article class="feature-card reveal">
+          <span class="feature-icon" aria-hidden="true"><i class="fa-solid fa-moon"></i></span>
+          <h3>Pumkin Night</h3>
+          <p>A pumpkin-night theme with muted warm accents; this page supports persistent dark and light modes.</p>
+        </article>
+        <article class="feature-card reveal">
+          <span class="feature-icon" aria-hidden="true"><i class="fa-solid fa-layer-group"></i></span>
+          <h3>Core Ughost tools</h3>
+          <p>Control Center, Search Apps, Task Manager, Disk Manager, and Software Center are part of Ughost Linux.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="versions" aria-labelledby="versions-title">
+      <div class="section-heading reveal">
+        <p class="section-kicker">Two ISO editions</p>
+        <h2 id="versions-title">Ughost Linux Pumkin Night Education &amp; Base</h2>
+        <p><strong>Base</strong> contains Brave Browser + Ughost Tools + PCManFM. <strong>Education</strong> includes all applications.</p>
+      </div>
+
+      <div class="version-grid">
+        <article class="version-card reveal" id="education" data-version-card="education">
+          <div class="version-card-top">
+            <span class="version-badge">Education</span>
+            <i class="version-icon fa-solid fa-graduation-cap" aria-hidden="true"></i>
+          </div>
+          <h3>Ughost Linux Pumkin Night Education</h3>
+          <p>The full Education ISO includes every listed application: Ughost Tools, Brave Browser, creative tools, office, coding, multimedia, and learning software.</p>
+          <ul class="check-list">
+            <li>Everything in Base</li>
+            <li>Blender, GIMP, Krita, and ONLYOFFICE</li>
+            <li>Kdenlive, Geany, OpenCode, Wine Launch Manager</li>
+            <li>Education screenshots for each application</li>
+          </ul>
+          <button class="btn btn-primary" type="button" data-version-select="education">View Education apps &amp; screenshots</button>
+        </article>
+
+        <article class="version-card reveal" id="base" data-version-card="base">
+          <div class="version-card-top">
+            <span class="version-badge version-badge-alt">Base</span>
+            <i class="version-icon fa-solid fa-cube" aria-hidden="true"></i>
+          </div>
+          <h3>Ughost Linux Pumkin Night Base</h3>
+          <p>The minimal Base ISO contains Brave Browser + Ughost Tools + PCManFM, without the extra Education application set.</p>
+          <ul class="check-list">
+            <li>Brave Browser</li>
+            <li>Ughost Tools</li>
+            <li>PCManFM</li>
+            <li>Core screenshots</li>
+          </ul>
+          <button class="btn btn-secondary" type="button" data-version-select="base">View Base apps &amp; screenshots</button>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="apps" aria-labelledby="apps-title">
+      <div class="section-heading reveal">
+        <p class="section-kicker">Application list</p>
+        <h2 id="apps-title">Applications</h2>
+        <p>Choose Education or Base. Base lists Brave Browser + Ughost Tools + PCManFM; Education includes all applications.</p>
+      </div>
+
+      <div class="toolbar reveal">
+        <div class="version-switch" role="group" aria-label="Choose application version">
+          <button class="version-option" type="button" data-version-filter="education" aria-pressed="false">Education</button>
+          <button class="version-option" type="button" data-version-filter="base" aria-pressed="true">Base</button>
+        </div>
+        <p class="result-count" id="apps-count" aria-live="polite"></p>
+      </div>
+
+      <div class="apps-grid" id="apps-grid"></div>
+      <p class="empty-state" id="apps-empty" hidden>No applications in this version.</p>
+
+      <div class="app-icon-cloud reveal" id="app-icon-cloud" aria-hidden="true"></div>
+      <p class="section-note">The Font Awesome icon cloud mirrors non-Ughost applications shown in screenshots, including PCManFM. Icons are decorative; application names remain readable.</p>
+    </section>
+
+    <section class="section" id="screenshots" aria-labelledby="screenshots-title">
+      <div class="section-heading reveal">
+        <p class="section-kicker">Screenshots by application</p>
+        <h2 id="screenshots-title">Screenshots</h2>
+        <p>One preview per application. Open a screenshot to browse all images for that app with smooth left/right navigation.</p>
+      </div>
+
+      <div class="toolbar reveal">
+        <div class="version-switch" role="group" aria-label="Choose screenshot version">
+          <button class="version-option" type="button" data-version-filter="education" aria-pressed="false">Education</button>
+          <button class="version-option" type="button" data-version-filter="base" aria-pressed="true">Base</button>
+        </div>
+        <p class="result-count" id="screenshot-count" aria-live="polite"></p>
+      </div>
+
+      <div class="screenshot-groups" id="screenshot-grid"></div>
+      <p class="empty-state" id="screenshots-empty" hidden>No screenshots in this version.</p>
+    </section>
+
+    <section class="section" id="requirements" aria-labelledby="requirements-title">
+      <div class="section-heading reveal">
+        <p class="section-kicker">Hardware requirements</p>
+        <h2 id="requirements-title">Ughost Linux Minimum and Recommended <br>Requirements</h2>
+        <p>The figures below use the specifications supplied for Ughost Linux. “If support” still depends on hardware and driver support.</p>
+      </div>
+
+      <div class="requirements-layout">
+        <div class="table-wrap reveal">
+          <table class="specs-table">
+            <caption class="sr-only">Ughost Linux minimum and recommended requirements</caption>
+            <thead><tr><th scope="col">Component</th><th scope="col">Minimum</th><th scope="col">Recommended</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Processor</th><td>Intel Core 2 Duo E6750</td><td>Intel Core i5 760</td></tr>
+              <tr><th scope="row">RAM</th><td>2 GB</td><td>4 GB</td></tr>
+              <tr><th scope="row">Storage Free</th><td>HDD 20 GB</td><td>HDD 40 GB</td></tr>
+              <tr><th scope="row">GPU</th><td>Intel or AMD GPU work fine (if support)</td><td>R5 430 or Intel HD Graphics</td></tr>
+              <tr><th scope="row">Ethernet</th><td>Optional</td><td>Optional</td></tr>
+              <tr><th scope="row">Peripheral</th><td>Mouse &amp; Keyboard</td><td>Mouse &amp; Keyboard</td></tr>
+              <tr><th scope="row">Monitor Res</th><td>1280 × 720</td><td>1366 × 768</td></tr>
+              <tr><th scope="row">Architecture</th><td>x86_64 (64-bit)</td><td>x86_64 (64-bit)</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <aside class="requirements-note reveal">
+          <h3>Practical notes</h3>
+          <ul>
+            <li>Minimum means it can run; recommended leaves more room for daily work.</li>
+            <li>Intel or AMD graphics can work if supported; older chipsets are not guaranteed acceleration.</li>
+            <li>Storage requirement is free space, not total hard-drive capacity.</li>
+            <li>Internet is only needed for updates or extra packages.</li>
+          </ul>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-brand">
+      <strong>Ughost Linux</strong>
+      <span>Pumkin Night · Education · Base</span>
+      <p>Based On Devuan · x86_64.</p>
+    </div>
+    <nav aria-label="Footer navigation">
+      <a href="#versions">Versions</a>
+      <a href="#apps">Applications</a>
+      <a href="#screenshots">Screenshots</a>
+      <a href="#requirements">Requirements</a>
+      <a href="#philosophy">Philosophy</a>
+      <a href="#top">Back to top</a>
+    </nav>
+  </footer>
+
+  <dialog class="lightbox" id="lightbox" aria-labelledby="lightbox-title">
+    <div class="lightbox-inner">
+      <button class="lightbox-close icon-button" type="button" id="lightbox-close" aria-label="Close screenshot">
+        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+      </button>
+      <button class="lightbox-nav lightbox-prev" type="button" id="lightbox-prev" aria-label="Previous screenshot">
+        <i class="fa-solid fa-chevron-left" aria-hidden="true"></i>
+      </button>
+      <figure class="lightbox-figure">
+        <img id="lightbox-img" src="" alt="">
+        <figcaption id="lightbox-caption" class="lightbox-caption">
+          <strong id="lightbox-title" class="lightbox-title"></strong>
+        </figcaption>
+      </figure>
+      <button class="lightbox-nav lightbox-next" type="button" id="lightbox-next" aria-label="Next screenshot">
+        <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+      </button>
+    </div>
+  </dialog>
+
+  <noscript><p class="noscript">JavaScript is disabled. Main content remains available, but theme, animation, filters, screenshots, and screenshot navigation need JavaScript.</p></noscript>
+</body>
+</html>
