@@ -63,7 +63,7 @@ Ughost Linux Pumkin Night is released as two ISO editions.
 | Edition | Link |
 | --- | --- |
 | **Education** | [Ughost_Linux_Pumkin_Night_Edu.iso](https://sourceforge.net/projects/ughost-linux/files/Ughost_Linux_Pumkin_Night_Beta/Ughost_Linux_Pumkin_Night_Edu.iso/download) |
-| **Base** | Coming soon |
+| **Base** | [Ughost_Linux_Pumkin_Night_Base.iso](https://sourceforge.net/projects/ughost-linux/files/Ughost_Linux_Pumkin_Night_Beta/Ughost_Pumkin_Night_Base.iso/downloadComing) |
 
 All releases are published on [SourceForge](https://sourceforge.net/projects/ughost-linux/files/Ughost_Linux_Pumkin_Night_Beta/).
 
