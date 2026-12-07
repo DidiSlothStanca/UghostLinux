@@ -726,9 +726,23 @@ h3 {
   font-weight: 900;
 }
 
-.version-card .btn {
+/* Equal-height cards: the action buttons always sit at the bottom edge,
+   so both cards line up even when their text lengths differ. */
+.version-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.version-actions {
+  display: grid;
+  gap: 0.7rem;
+  margin-top: auto;
+  padding-top: 0.4rem;
+}
+
+.version-actions .btn {
   width: 100%;
-  margin-top: 0.4rem;
+  margin: 0;
 }
 
 .toolbar {
