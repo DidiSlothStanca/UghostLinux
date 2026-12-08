@@ -149,14 +149,77 @@ More screenshots for each application are available in the [`screenshots/`](scre
 
 ## Ughost Tools
 
-The core Ughost tools are part of every edition:
+The core Ughost tools are part of every edition. They are available from the IceWM menu under **Ughost Tools**.
 
-- **Control Center** — configure the desktop in one place.
-- **Search Apps** — find and launch installed applications quickly.
-- **Task Manager** — monitor and end running tasks.
-- **Disk Manager** — storage, mounting, and automount management.
-- **Software Center** — Flatpak and Devuan repository package management.
-- **Menu** — the desktop application menu.
+| Tool | Command | Description |
+| --- | --- | --- |
+| **Ughost Control Center** | `ughostcontrolcenter` (alias: `icewm-theme`) | Central configuration for the desktop. |
+| **Ughost Search Apps** | `ughost-search-apps` | Find and launch installed applications quickly. |
+| **Ughost Task Manager** | `ughosttaskmanager` | Monitor and manage running tasks/services. |
+| **Ughost Disk Manager** | `ughostdiskmanager` | Storage, mounting, and automount management. |
+| **Ughost Software Center** | `ughost-software-center` | Flatpak and native repository package management. |
+| **Ughost Menu** | `ughost-tools-menu` | Generates the Ughost Tools submenu in the IceWM menu. |
+
+### Control Center (`ughostcontrolcenter`)
+
+Per-user control center for IceWM + GTK (no sudo required for most settings).
+
+- **Theme / Appearance:** select and apply IceWM themes; light/dark mode also applies GTK2/GTK3/GTK4, icon theme, and cursor. Install/update themes from archive (`.tar.gz`, `.tar.xz`, `.zip`, etc.), folder, or URL; export themes to `.tar.gz`.
+- **Taskbar:** show/hide/reorder taskbar elements (Start menu, workspaces, clock, tray, etc.) and configure toolbar shortcuts.
+- **Window:** configure titlebar buttons, title, and window icons.
+- **Shortcut Config:** window tiling, hotkeys, and screenshot shortcuts (default: `PrintScreen`, configurable).
+- **System & Power:**
+  - Mouse/touchpad (acceleration, threshold, tap-to-click, scroll, etc.), saved per-user and reapplied via a managed block in `~/.icewm/startup`.
+  - Clock & NTP: 12/24-hour taskbar format, manual time set, NTP sync/server, auto-sync option.
+  - Time zone: pick from the list or type any valid zone (e.g. `Asia/Jakarta`, `Asia/Makassar`, `UTC`). The selected zone is saved per-user (`~/.xprofile` and `~/.icewm/startup`) and the app also tries to sync the system timezone (uses `sudo -n`, then `pkexec` when admin permission is needed).
+  - Power profile, screen brightness, and screen-off timeout (depending on system support).
+- **Default Apps:** choose default applications per file type (mp3, mp4, pdf, images, etc.).
+- **Autostart:** run commands/apps/scripts automatically at login (per-user).
+- **Language:** switch Ughost app/desktop session language (Indonesian/English).
+
+Notes:
+- Most settings are per-user. Actions that touch the system (system timezone, locale generation, CPU governor, etc.) may ask for administrator authentication via `pkexec`.
+- After changing clock format/timezone, IceWM is restarted so the taskbar clock updates immediately.
+
+### Disk Manager (`ughostdiskmanager`)
+
+Graphical partition mount manager (uses `lsblk`/UUID/fstab).
+
+- Lists disks/partitions with UUID, filesystem, size, and mount status.
+- Mount temporarily or permanently (permanent entries are written to `/etc/fstab` using UUID).
+- Auto mount folder naming (`Data1`, `Data2`, `Data3`, ...) or a custom path (default root: `/mnt`).
+- Permission options after mount: `chown -R $USER:$USER` (default on), `chmod` mode (default `775`, optional recursive), and `.Trash-<uid>` creation for trash support on the mount.
+- **Mount All:** mounts managed fstab entries and applies ownership/permission/trash settings to mounted targets.
+- Unmount selected mounts / unmount all mounts on a disk.
+- **Open GParted:** temporarily unmounts selected mounts, launches GParted, then remounts and reapplies ownership/permissions.
+- Settings: auto folder prefix, mount root, chmod mode, chown/chmod-recursive/trash toggles, default permanent mode.
+
+Notes:
+- Mount/umount/fstab/chown/chmod operations run through a privileged helper (`pkexec`/sudo) and will ask for authorization when needed.
+- Permanent mounts write to `/etc/fstab` using UUIDs — be careful when changing system partitions.
+- `chown -R $USER:$USER` is appropriate for Linux filesystems (ext4/xfs/btrfs, etc.). For NTFS/FAT mounted with `uid/gid` options, ownership follows filesystem mount options.
+
+### Task Manager (`ughosttaskmanager`)
+
+Windows-style task manager for IceWM.
+
+- Tabs: **Processes, Performance, App history, Startup, Users, Details, Services**.
+- Monitoring is read-only.
+- Privileged actions (end task, service start/stop, renice, etc.) use a `pkexec` helper with a `sudo -n` fallback.
+- Does not modify IceWM taskbar configuration (`~/.icewm/preferences`, `~/.icewm/toolbar`).
+
+### Software Center (`ughost-software-center`)
+
+Lightweight Qt6 app store for Linux.
+
+- Native package backends (auto-detected): APT, DNF, pacman, zypper — plus Flatpak.
+- Browse categories, search, view details, install/remove/open apps.
+- Manage installed apps, check updates, update all, fix install process.
+- Settings for language, theme, and source visibility.
+
+### Ughost Menu (`ughost-tools-menu`)
+
+Generates the IceWM **Ughost Tools** submenu from Ughost desktop entries, removes duplicates, applies Ughost icons, and places the submenu in the IceWM menu.
 
 ---
 
