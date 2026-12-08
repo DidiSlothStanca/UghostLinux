@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""IceWM menu generator: Ughost Tools submenu di atas Audio.
+
+Entri Ughost diambil apa adanya dari menu freedesktop (nama tidak diubah),
+duplikat dibuang, lalu dipasang di satu submenu "Ughost Tools" tepat sebelum
+menu "Audio". Entri Search yang ada di dekat Terminal sengaja tidak disentuh.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.expanduser("~/.local/share/ughost"))
+from ughost_lang import T as tr  # noqa: E402
+
+SOURCE = "/usr/bin/ughost-icewm-menu"
+UGHOST_RE = re.compile(r"\bughost\b", re.I)
+
+PRIORITY_GROUPS = (
+    ("software center", "pusat perangkat lunak"),
+    ("control center", "pusat kontrol"),
+    ("search", "pencarian aplikasi"),
+    ("task manager", "manajer tugas"),
+    ("disk manager", "manajer disk"),
+)
+
+# Semua tool Ughost memakai satu tema ikon labu hantu oranye transparan.
+ICON_FOR = (
+    ("software center", "ughost-software-center"),
+    ("pusat perangkat lunak", "ughost-software-center"),
+    ("control center", "ughost-control-center"),
+    ("pusat kontrol", "ughost-control-center"),
+    ("search", "ughost-search-apps"),
+    ("pencarian aplikasi", "ughost-search-apps"),
+    ("task manager", "ughost-task-manager"),
+    ("manajer tugas", "ughost-task-manager"),
+    ("disk manager", "ughost-disk-manager"),
+    ("manajer disk", "ughost-disk-manager"),
+)
+PROG_RE = re.compile(r'^(\s*prog\s+)("[^"]*"|\S+)(\s+)("[^"]*"|\S+)(\s+)(.*)$')
+
+
+def base_menu() -> list[str]:
+    try:
+        output = subprocess.check_output(
+            [SOURCE], text=True, stderr=subprocess.DEVNULL, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return ['menu "Utility" "folder" {', "}"]
+    return output.splitlines()
+
+
+def theme_icon(entry: str) -> str:
+    """Ganti field ikon entri prog dengan ikon bertema Ughost."""
+    match = PROG_RE.match(entry)
+    if not match:
+        return entry
+    low = entry.lower()
+    for needle, icon in ICON_FOR:
+        if needle in low:
+            return (match.group(1) + match.group(2) + match.group(3) +
+                    icon + match.group(5) + match.group(6))
+    return entry
+
+
+def clean_entry(entry: str) -> str:
+    """Hapus keterangan kategori pada label Software Center saja."""
+    if "ughost-software-center" in entry:
+        return entry.replace(" [PackageManager]", "")
+    return entry
+
+
+def main() -> int:
+    base = base_menu()
+    entries: list[str] = []
+    seen: set[str] = set()
+    for line in base:
+        if not UGHOST_RE.search(line) or not line.lstrip().startswith("prog "):
+            continue
+        entry = line.strip()
+        if entry in seen:
+            continue
+        seen.add(entry)
+        entries.append(theme_icon(clean_entry(entry)))
+
+    def order(entry: str) -> tuple[int, str]:
+        low = entry.lower()
+        for index, names in enumerate(PRIORITY_GROUPS):
+            if any(name in low for name in names):
+                return index, low
+        return len(PRIORITY_GROUPS), low
+
+    entries.sort(key=order)
+    lines = [line for line in base if not UGHOST_RE.search(line)]
+
+    block = [f'menu "{tr("Ughost Tools")}" "ughost-tools" {{']
+    block.extend("\t" + entry for entry in entries)
+    block.append("}")
+
+    position = next(
+        (index for index, line in enumerate(lines)
+         if line.startswith('menu "Audio"')),
+        0,
+    )
+    lines[position:position] = block
+    sys.stdout.write("\n".join(lines) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

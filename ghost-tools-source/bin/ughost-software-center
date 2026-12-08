@@ -1,0 +1,3 @@
+#!/bin/sh
+# Ughost Software Center - versi responsif (cache query + pencarian async).
+exec python3 "$HOME/.local/share/ughost/software-center/software-center.py" "$@"

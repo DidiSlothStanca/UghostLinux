@@ -1,0 +1,2044 @@
+#!/usr/bin/env python3
+"""Ughost Disk Manager — kelola mount partisi permanen/sementara.
+
+Fitur:
+  * daftar partisi dari lsblk (UUID, sistem file, ukuran, status mount)
+  * mount sementara atau permanen (baris fstab otomatis memakai UUID)
+  * folder mount otomatis Data1, Data2, Data3, ... atau nama custom
+  * hak akses langsung: chown -R $USER:$USER dan chmod 775
+  * folder Trash per drive (.Trash-$UID) dibuat otomatis
+  * grafik pemakaian drive (bebas/terpakai) bergaya Windows
+  * pintasan GParted: umount sementara semua drive, lalu pasang kembali
+
+Semua aksi root memakai helper Python melalui pkexec (atau sudo -n bila
+pkexec tidak ada). Tidak ada perubahan pada ~/.icewm/preferences, toolbar,
+maupun taskbar_order.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+
+import cairo  # pycairo, dipakai Gtk.DrawingArea untuk grafik pemakaian
+import gi
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+# Bahasa mengikuti sumber tunggal Ughost Control Center.
+sys.path.insert(0, os.path.expanduser("~/.local/share/ughost"))
+from ughost_lang import T, get_language, install_gtk_translations  # noqa: E402
+install_gtk_translations()
+
+APP = "ughost-disk-manager"
+
+CSS = """
+.dm-window { background-color: @theme_bg_color; }
+.dm-header {
+    background-image: linear-gradient(to bottom,
+        shade(@theme_bg_color, 1.12), shade(@theme_bg_color, 0.96));
+    border-bottom: 1px solid @borders;
+    padding: 10px 12px;
+}
+.dm-title { font-size: 17px; font-weight: bold; }
+.dm-brand-sub { font-size: 11px; opacity: 0.72; }
+.dm-hero {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    padding: 2px 0;
+    margin: 0;
+}
+.dm-hero-title { font-size: 16px; font-weight: bold; }
+.dm-hero-meta { font-size: 12px; opacity: 0.80; }
+.dm-hero-icon-frame {
+    background-color: transparent;
+    border: none;
+    border-radius: 0;
+    padding: 0;
+}
+.dm-section {
+    font-weight: bold;
+    color: @theme_text_color;
+    border-bottom: 1px solid @borders;
+    padding-bottom: 3px;
+}
+.dm-side {
+    background-color: shade(@theme_bg_color, 0.97);
+    border-right: 1px solid @borders;
+    padding: 6px;
+}
+.dm-list {
+    background-color: @theme_base_color;
+    border: 1px solid @borders;
+    border-radius: 8px;
+    padding: 3px;
+}
+.dm-list > row {
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 6px;
+    margin: 2px;
+}
+.dm-list > row:hover {
+    background-color: shade(@theme_base_color, 0.94);
+    border-color: @borders;
+}
+.dm-list > row:selected {
+    background-color: shade(@theme_base_color, 0.92);
+    border-color: shade(@borders, 0.80);
+    border-left: 3px solid shade(@theme_bg_color, 0.62);
+    font-weight: bold;
+}
+.dm-row-title { font-weight: bold; }
+.dm-row-sub { font-size: 11px; opacity: 0.78; }
+.dm-card {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    padding: 6px 0;
+    margin: 0;
+}
+.dm-card > border, .dm-card > header { border: none; box-shadow: none; }
+.dm-entry, .dm-combo {
+    border: 1px solid @borders;
+    border-radius: 6px;
+    padding: 6px 8px;
+    background-color: @theme_base_color;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.07);
+}
+.dm-entry:focus, .dm-combo:focus { border-color: shade(@borders, 0.70); }
+.dm-button {
+    border: 1px solid @borders;
+    border-radius: 7px;
+    padding: 6px 12px;
+    background-image: linear-gradient(to bottom,
+        shade(@theme_bg_color, 1.10), shade(@theme_bg_color, 0.94));
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+.dm-button:hover {
+    background-image: linear-gradient(to bottom,
+        shade(@theme_bg_color, 1.20), shade(@theme_bg_color, 1.02));
+    border-color: shade(@borders, 0.72);
+}
+.dm-button:active {
+    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.22);
+    background-image: linear-gradient(to bottom,
+        shade(@theme_bg_color, 0.90), shade(@theme_bg_color, 1.0));
+}
+.dm-button:disabled {
+    background-image: none;
+    background-color: shade(@theme_bg_color, 0.96);
+    color: shade(@theme_fg_color, 1.6);
+    border-color: @borders;
+    box-shadow: none;
+    opacity: 0.65;
+}
+.dm-status-frame {
+    background-color: @theme_base_color;
+    border: 1px solid @borders;
+    border-radius: 8px;
+    padding: 4px;
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+.dm-status { font-family: monospace; font-size: 12px; padding: 6px; }
+.dm-separator { background-color: @borders; min-height: 1px; }
+.dm-scroll { background-color: transparent; }
+.scrollbar {
+    background-color: shade(@theme_bg_color, 0.90);
+    padding: 1px;
+}
+.scrollbar trough {
+    background-color: shade(@theme_bg_color, 0.84);
+    border: 1px solid shade(@borders, 0.82);
+    border-radius: 7px;
+}
+.scrollbar slider {
+    background-color: shade(@theme_fg_color, 0.58);
+    border: 1px solid shade(@theme_fg_color, 0.46);
+    border-radius: 7px;
+    min-width: 12px;
+    min-height: 40px;
+}
+.scrollbar slider:hover { background-color: shade(@theme_fg_color, 0.66); }
+.scrollbar slider:active { background-color: shade(@theme_fg_color, 0.50); }
+"""
+APP_NAME = "Ughost Disk Manager"
+CLI_NAME = "ughostdiskmanager"
+APP_VERSION = "0.0.1-Beta"
+APP_DEVELOPER = "Opensource OS Gathering Republic"
+APP_MAINTAINER = "Didi Sloth Stanca"
+APP_LICENSE = "GNU General Public License V3.0"
+
+
+def app_info_rows() -> list[tuple[str, str]]:
+    """Data About dan --info (sumber tunggal, sama seperti Control Center)."""
+    return [
+        ("Apps", APP_NAME),
+        ("Developer", APP_DEVELOPER),
+        ("Version", APP_VERSION),
+        ("Maintainer", APP_MAINTAINER),
+        ("License", APP_LICENSE),
+    ]
+
+HOME = Path.home()
+XDG_CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config"))
+CONFIG_FILE = XDG_CONFIG / APP / "config.json"
+TEST_MODE = bool(os.environ.get("ICEWM_DISKMGR_TEST"))
+LAST_PRIVILEGED: list[tuple[str, dict]] = []
+
+PATH_RE = re.compile(r"^/[A-Za-z0-9_./-]{1,200}$")
+UUID_RE = re.compile(r"^[0-9a-fA-F-]{8,64}$")
+MODE_RE = re.compile(r"^[0-7]{3,4}$")
+FS_KNOWN = {
+    "ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "jfs", "reiserfs",
+    "ntfs", "ntfs3", "exfat", "vfat", "fat", "fat16", "fat32", "fuseblk",
+    "udf", "iso9660",
+}
+
+
+def have_command(name: str) -> bool:
+    if shutil.which(name):
+        return True
+    return Path("/usr/sbin", name).is_file() or Path("/sbin", name).is_file()
+
+
+def command_path(name: str) -> str:
+    found = shutil.which(name)
+    if found:
+        return found
+    for base in ("/usr/sbin", "/sbin", "/usr/bin", "/bin"):
+        candidate = Path(base, name)
+        if candidate.is_file():
+            return str(candidate)
+    return name
+
+
+# ------------------------------------------------------------------ config
+
+def default_config() -> dict:
+    return {
+        "version": 1,
+        "prefix": "Data",
+        "mount_root": "/mnt",
+        "mode": "775",
+        "chown": True,
+        "chmod_recursive": False,
+        "trash": True,
+        "default_permanent": True,
+        "assignments": {},
+    }
+
+
+def load_config() -> dict:
+    cfg = default_config()
+    if CONFIG_FILE.is_file():
+        try:
+            data = json.loads(CONFIG_FILE.read_text())
+            if isinstance(data, dict):
+                for key in ("prefix", "mount_root", "mode", "default_permanent",
+                            "chown", "chmod_recursive", "trash"):
+                    if key in data:
+                        cfg[key] = data[key]
+                if isinstance(data.get("assignments"), dict):
+                    cfg["assignments"] = {
+                        str(uuid): value for uuid, value in data["assignments"].items()
+                        if isinstance(value, dict)
+                    }
+        except (OSError, ValueError):
+            pass
+    prefix = str(cfg.get("prefix") or "Data").strip()
+    cfg["prefix"] = prefix if re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,20}", prefix) else "Data"
+    root = str(cfg.get("mount_root") or "/mnt").strip()
+    cfg["mount_root"] = root if PATH_RE.match(root) and root != "/" else "/mnt"
+    mode = str(cfg.get("mode") or "775").strip()
+    cfg["mode"] = mode if MODE_RE.match(mode) else "775"
+    for key in ("chown", "chmod_recursive", "trash", "default_permanent"):
+        cfg[key] = bool(cfg.get(key))
+    return cfg
+
+
+def save_config(cfg: dict) -> None:
+    CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_FILE.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+
+
+# --------------------------------------------------------------- pengecekan
+
+def valid_path(path: str) -> bool:
+    return bool(PATH_RE.match(path)) and ".." not in path.split("/")
+
+
+def fs_options(fstype: str, uid: int | None = None, gid: int | None = None) -> str:
+    uid = os.getuid() if uid is None else uid
+    gid = os.getgid() if gid is None else gid
+    opts = "defaults,noatime,nofail"
+    if fstype in {"ntfs", "ntfs3", "exfat", "vfat", "fat", "fat16",
+                  "fat32", "fuseblk", "udf"}:
+        opts += f",uid={uid},gid={gid},umask=0002"
+    return opts
+
+
+def fstab_line(uuid: str, path: str, fstype: str, opts: str) -> str:
+    return f"UUID={uuid}\t{path}\t{fstype}\t{opts}\t0\t0"
+
+
+def human(size: int | float) -> str:
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB", "TB", "PB"):
+        if value < 1024 or unit == "PB":
+            if unit == "B":
+                return f"{int(value)} B"
+            return f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} PB"
+
+
+def parse_size(text: str | None) -> int:
+    if not text:
+        return 0
+    match = re.fullmatch(r"([0-9.]+)\s*([KMGTPE]?)(?:i?B)?", str(text).strip(), re.I)
+    if not match:
+        return 0
+    factors = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3,
+               "T": 1024**4, "P": 1024**5, "E": 1024**6}
+    try:
+        return int(float(match.group(1)) * factors[match.group(2).upper()])
+    except (ValueError, KeyError):
+        return 0
+
+
+def flatten_lsblk(data: dict) -> list[dict]:
+    out: list[dict] = []
+
+    def walk(items) -> None:
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            out.append(item)
+            walk(item.get("children"))
+
+    walk(data.get("blockdevices"))
+    return out
+
+
+SYSTEM_MOUNTS = {"/", "/boot", "/boot/efi", "[SWAP]"}
+
+
+def is_system_mount(mount: str) -> bool:
+    """Mount yang tidak boleh di-umount sembarangan (root, boot, swap, virtual)."""
+    text = str(mount or "").strip()
+    if not text:
+        return False
+    if text in SYSTEM_MOUNTS:
+        return True
+    if text.startswith(("/sys", "/proc", "/dev", "/run")):
+        return True
+    # Partisi yang dipasang di luar /mnt dan /media dianggap milik sistem.
+    return not text.startswith(("/mnt", "/media"))
+
+
+def _partition_info(dev: dict) -> dict:
+    mount = str(dev.get("mountpoint") or "").strip()
+    fstype = str(dev.get("fstype") or "").strip()
+    uuid = str(dev.get("uuid") or "").strip()
+    system = is_system_mount(mount)
+    usable = bool(uuid and fstype and fstype not in {"swap", "linux_swap"}
+                  and not system)
+    return {
+        "name": str(dev.get("name") or ""),
+        "path": str(dev.get("path") or f"/dev/{dev.get('name') or ''}"),
+        "uuid": uuid,
+        "fstype": fstype,
+        "size": parse_size(dev.get("size")),
+        "mountpoint": mount or None,
+        "label": str(dev.get("label") or ""),
+        "system": system,
+        "usable": usable,
+    }
+
+
+def parse_disks(raw: str) -> list[dict]:
+    """Ubah lsblk -J menjadi daftar disk + partisi, termasuk yang sudah ter-mount."""
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return []
+    result: list[dict] = []
+    for dev in data.get("blockdevices", []):
+        if not isinstance(dev, dict) or dev.get("type") not in ("disk", "rom"):
+            continue
+        mount = str(dev.get("mountpoint") or "").strip()
+        removable = (bool(dev.get("rm")) or bool(dev.get("hotplug"))
+                     or dev.get("type") == "rom")
+        partitions = [_partition_info(child)
+                      for child in (dev.get("children") or [])
+                      if isinstance(child, dict)]
+        if mount and not partitions:
+            partitions = [_partition_info(dev)]
+        result.append({
+            "name": str(dev.get("name") or ""),
+            "path": str(dev.get("path") or f"/dev/{dev.get('name') or ''}"),
+            "model": str(dev.get("model") or "").strip(),
+            "size": parse_size(dev.get("size")),
+            "type": str(dev.get("type") or "disk"),
+            "removable": removable,
+            "transport": str(dev.get("tran") or "").strip(),
+            "mountpoint": mount or None,
+            "partitions": partitions,
+        })
+    return result
+
+
+def parse_lsblk(raw: str) -> list[dict]:
+    """Kompatibilitas: semua partisi dari semua disk (termasuk sistem)."""
+    disks = parse_disks(raw)
+    return [part for disk in disks for part in disk["partitions"]]
+
+
+def list_disks() -> list[dict]:
+    cmd = [command_path("lsblk"), "-J", "-o",
+           "NAME,PATH,FSTYPE,UUID,SIZE,TYPE,MOUNTPOINT,LABEL,MODEL,"
+           "RM,RO,TRAN,HOTPLUG"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        return parse_disks(proc.stdout)
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+
+def list_devices() -> list[dict]:
+    """Alias lama: daftar partisi dari semua disk."""
+    return [part for disk in list_disks() for part in disk["partitions"]]
+
+
+def fstab_targets() -> set[str]:
+    targets: set[str] = set()
+    try:
+        for line in Path("/etc/fstab").read_text().splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and not line.strip().startswith("#"):
+                targets.add(parts[1])
+    except OSError:
+        pass
+    return targets
+
+
+def next_data_path(cfg: dict) -> str:
+    prefix = cfg["prefix"]
+    root = cfg["mount_root"].rstrip("/") or "/mnt"
+    used = fstab_targets()
+    for value in cfg.get("assignments", {}).values():
+        if isinstance(value, dict) and value.get("path"):
+            used.add(str(value["path"]))
+    index = 1
+    while True:
+        path = f"{root}/{prefix}{index}"
+        if path not in used and not os.path.ismount(path):
+            return path
+        index += 1
+
+
+def allocate_paths(cfg: dict, devices: list[dict]) -> dict[str, str]:
+    """Bagi folder Data1, Data2, ... unik untuk semua partisi dalam satu daftar."""
+    used = fstab_targets()
+    assignments = cfg.get("assignments", {})
+    for value in assignments.values():
+        if isinstance(value, dict) and value.get("path"):
+            used.add(str(value["path"]))
+    prefix = cfg["prefix"]
+    root = cfg["mount_root"].rstrip("/") or "/mnt"
+    result: dict[str, str] = {}
+    for device in devices:
+        key = device.get("uuid") or device.get("path") or device.get("name")
+        assignment = assignments.get(device.get("uuid", ""), {})
+        custom = assignment.get("path") if isinstance(assignment, dict) else None
+        if custom and valid_path(custom):
+            path = custom
+        else:
+            index = 1
+            while f"{root}/{prefix}{index}" in used:
+                index += 1
+            path = f"{root}/{prefix}{index}"
+        used.add(path)
+        result[key] = path
+    return result
+
+
+def usage_of(path: str) -> dict | None:
+    try:
+        info = shutil.disk_usage(path)
+    except OSError:
+        return None
+    total = int(info.total)
+    return {
+        "total": total,
+        "used": int(info.used),
+        "free": int(info.free),
+        "free_fraction": (info.free / total) if total else 0.0,
+    }
+
+
+# ------------------------------------------------------------ helper root
+
+HELPER_SOURCE = r'''
+import json, os, re, subprocess, sys
+
+PATH_RE = re.compile(r"^/[A-Za-z0-9_./-]{1,200}$")
+UUID_RE = re.compile(r"^[0-9a-fA-F-]{8,64}$")
+MODE_RE = re.compile(r"^[0-7]{3,4}$")
+FS_OK = {"ext2","ext3","ext4","xfs","btrfs","f2fs","jfs","reiserfs","ntfs",
+         "ntfs3","exfat","vfat","fat","fat16","fat32","fuseblk","udf","iso9660"}
+
+def emit(ok, steps=None, error=None):
+    print(json.dumps({"ok": bool(ok), "steps": steps or [], "error": error}))
+    sys.exit(0)
+
+def run(argv, timeout=1800):
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        return {"argv": argv, "rc": p.returncode,
+                "out": p.stdout.strip(), "err": p.stderr.strip()}
+    except Exception as exc:
+        return {"argv": argv, "rc": None, "out": "", "err": str(exc)}
+
+def check_path(path):
+    if not isinstance(path, str) or not PATH_RE.match(path) or ".." in path.split("/"):
+        emit(False, error="Invalid mount path: " + str(path))
+    return path
+
+def check_uuid(uuid):
+    if not isinstance(uuid, str) or not UUID_RE.match(uuid):
+        emit(False, error="Invalid UUID")
+    return uuid
+
+def fstab_update(uuid, path, fstype, opts):
+    try:
+        lines = open("/etc/fstab", encoding="utf-8").read().splitlines()
+    except OSError as exc:
+        emit(False, error="Failed to read /etc/fstab: " + str(exc))
+    kept = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            kept.append(line)
+            continue
+        fields = stripped.split()
+        if len(fields) >= 2 and (fields[0].lower() == "uuid=" + uuid.lower()
+                                 or fields[1] == path):
+            continue
+        kept.append(line)
+    kept.append("UUID=%s\t%s\t%s\t%s\t0\t0" % (uuid, path, fstype, opts))
+    tmp = "/etc/fstab.udm.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write("\n".join(kept) + "\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, "/etc/fstab")
+        return True
+    except OSError as exc:
+        emit(False, error="Failed to write /etc/fstab: " + str(exc))
+
+def make_trash(path, uid, gid):
+    steps = []
+    for sub in ("files", "info"):
+        target = os.path.join(path, ".Trash-" + str(uid), sub)
+        try:
+            os.makedirs(target, mode=0o700, exist_ok=True)
+            os.chown(os.path.dirname(target), uid, gid)
+            os.chown(target, uid, gid)
+            os.chmod(os.path.dirname(target), 0o700)
+            os.chmod(target, 0o700)
+            steps.append({"argv": ["mkdir/chown", target], "rc": 0, "out": target, "err": ""})
+        except OSError as exc:
+            steps.append({"argv": ["mkdir/chown", target], "rc": 1, "out": "", "err": str(exc)})
+    return steps
+
+def apply(payload):
+    uuid = check_uuid(payload.get("uuid"))
+    path = check_path(payload.get("path"))
+    fstype = str(payload.get("fstype") or "auto")
+    if fstype not in FS_OK:
+        emit(False, error="Unknown file system: " + fstype)
+    opts = str(payload.get("opts") or "defaults,noatime,nofail")
+    if not re.fullmatch(r"[A-Za-z0-9_,=.-]{1,200}", opts):
+        emit(False, error="Invalid mount options")
+    mode = str(payload.get("mode") or "775")
+    if not MODE_RE.match(mode):
+        emit(False, error="Invalid chmod mode")
+    permanent = bool(payload.get("permanent"))
+    uid = int(payload.get("uid", os.getuid()))
+    gid = int(payload.get("gid", os.getgid()))
+    steps = []
+
+    try:
+        os.makedirs(path, mode=0o755, exist_ok=True)
+        steps.append({"argv": ["mkdir", "-p", path], "rc": 0, "out": path, "err": ""})
+    except OSError as exc:
+        emit(False, steps, "Failed to create folder: " + str(exc))
+
+    if permanent:
+        # x-gvfs-show membuat drive internal ikut tampil di Places PCManFM
+        # ( GVfs/udisks ), bukan hanya bisa diakses lewat /mnt.
+        name = os.path.basename(path.rstrip("/")) or "Data"
+        fstab_opts = opts
+        if "x-gvfs-show" not in fstab_opts:
+            fstab_opts += f",x-gvfs-show,x-gvfs-name={name}"
+        if not fstab_update(uuid, path, fstype, fstab_opts):
+            emit(False, steps, "Failed to update fstab")
+        steps.append({"argv": ["update-fstab", path], "rc": 0,
+                      "out": fstab_line_local(uuid, path, fstype, fstab_opts), "err": ""})
+
+    if not os.path.ismount(path):
+        if permanent:
+            result = run(["/usr/bin/mount", "-U", uuid, path])
+        else:
+            result = run(["/usr/bin/mount", "-t", fstype, "-o", opts, "-U", uuid, path])
+        steps.append(result)
+        if result["rc"] != 0:
+            emit(False, steps, "Failed to mount " + path + ": " + result["err"])
+
+    if payload.get("chown", True):
+        result = run(["/bin/chown", "-R", "%d:%d" % (uid, gid), path])
+        steps.append(result)
+        if result["rc"] != 0:
+            emit(False, steps, "Failed to chown: " + result["err"])
+
+    if payload.get("chmod", True):
+        argv = ["/bin/chmod"]
+        if payload.get("chmod_recursive"):
+            argv.append("-R")
+        argv.extend([mode, path])
+        result = run(argv)
+        steps.append(result)
+        if result["rc"] != 0:
+            emit(False, steps, "Failed to chmod: " + result["err"])
+
+    if payload.get("trash", True):
+        steps.extend(make_trash(path, uid, gid))
+
+    if permanent:
+        steps.append(run(["/usr/bin/mount", "-a"]))
+
+    emit(True, steps)
+
+def fstab_line_local(uuid, path, fstype, opts):
+    return "UUID=%s %s %s %s 0 0" % (uuid, path, fstype, opts)
+
+def fstab_targets():
+    targets = set()
+    try:
+        for line in open("/etc/fstab", encoding="utf-8").read().splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and not line.strip().startswith("#"):
+                targets.add(parts[1])
+    except OSError:
+        pass
+    return targets
+
+def unmount_all(payload):
+    steps = []
+    remove = set(check_path(x) for x in (payload.get("remove_dirs") or []))
+    targets = fstab_targets() if remove else set()
+    for raw in payload.get("paths") or []:
+        path = check_path(raw)
+        if not os.path.ismount(path):
+            continue
+        result = run(["/usr/bin/umount", path])
+        if result["rc"] != 0:
+            result = run(["/usr/bin/umount", "-l", path])
+        steps.append(result)
+        if result["rc"] != 0:
+            emit(False, steps, "Failed to unmount " + path + ": " + result["err"])
+        # Folder mount temporary dibersihkan hanya bila kosong dan tidak ada
+        # di fstab; folder permanen sengaja dipertahankan.
+        if (path in remove and path not in targets and not os.path.ismount(path)
+                and (path.startswith("/mnt/") or path.startswith("/media/"))):
+            try:
+                if not os.listdir(path):
+                    os.rmdir(path)
+                    steps.append({"argv": ["rmdir", path], "rc": 0,
+                                  "out": path, "err": ""})
+                else:
+                    steps.append({"argv": ["rmdir", path], "rc": 1,
+                                  "out": "", "err": "folder not empty; kept"})
+            except OSError as exc:
+                steps.append({"argv": ["rmdir", path], "rc": 1,
+                              "out": "", "err": str(exc)})
+    emit(True, steps)
+
+def mount_all(payload):
+    result = run(["/usr/bin/mount", "-a"])
+    steps = [result]
+    if result["rc"] != 0:
+        emit(False, steps, result["err"])
+        return
+    uid = int(payload.get("uid", os.getuid()))
+    gid = int(payload.get("gid", os.getgid()))
+    mode = str(payload.get("mode") or "775")
+    if not MODE_RE.match(mode):
+        mode = "775"
+    paths = []
+    for raw in payload.get("paths") or []:
+        if isinstance(raw, str) and PATH_RE.match(raw) and ".." not in raw.split("/"):
+            paths.append(raw)
+    # Jika path tidak dikirim, fallback ke target fstab di /mnt atau /media.
+    if not paths:
+        for p in fstab_targets():
+            if p.startswith("/mnt/") or p.startswith("/media/"):
+                paths.append(p)
+    for path in paths:
+        if not os.path.ismount(path):
+            continue
+        # Jangan sentuh mount sistem penting.
+        if path in ("/", "/boot", "/boot/efi", "/home") or path.startswith("/proc") or path.startswith("/sys") or path.startswith("/dev") or path.startswith("/run"):
+            continue
+        if payload.get("chown", True):
+            r = run(["/bin/chown", "-R", "%d:%d" % (uid, gid), path])
+            steps.append(r)
+            if r["rc"] != 0:
+                emit(False, steps, "Failed to chown: " + path + ": " + r["err"])
+                return
+        if payload.get("chmod", True):
+            argv = ["/bin/chmod"]
+            if payload.get("chmod_recursive"):
+                argv.append("-R")
+            argv.extend([mode, path])
+            r = run(argv)
+            steps.append(r)
+            if r["rc"] != 0:
+                emit(False, steps, "Failed to chmod: " + path + ": " + r["err"])
+                return
+        if payload.get("trash", True):
+            steps.extend(make_trash(path, uid, gid))
+    emit(True, steps)
+
+def fixperms(payload):
+    path = check_path(payload.get("path"))
+    mode = str(payload.get("mode") or "775")
+    if not MODE_RE.match(mode):
+        emit(False, error="Invalid chmod mode")
+    uid = int(payload.get("uid", os.getuid()))
+    gid = int(payload.get("gid", os.getgid()))
+    steps = []
+    if payload.get("chown", True):
+        result = run(["/bin/chown", "-R", "%d:%d" % (uid, gid), path])
+        steps.append(result)
+        if result["rc"] != 0:
+            emit(False, steps, "Failed to chown: " + result["err"])
+    argv = ["/bin/chmod"]
+    if payload.get("chmod_recursive"):
+        argv.append("-R")
+    argv.extend([mode, path])
+    result = run(argv)
+    steps.append(result)
+    if result["rc"] != 0:
+        emit(False, steps, "Failed to chmod: " + result["err"])
+    if payload.get("trash", True):
+        steps.extend(make_trash(path, uid, gid))
+    emit(True, steps)
+
+def main():
+    if len(sys.argv) < 3:
+        emit(False, error="Incomplete helper arguments")
+    action = sys.argv[1]
+    try:
+        payload = json.loads(sys.argv[2])
+    except ValueError:
+        emit(False, error="Invalid JSON payload")
+    handlers = {"apply": apply, "unmount_all": unmount_all,
+                "mount_all": mount_all, "fixperms": fixperms}
+    handler = handlers.get(action)
+    if handler is None:
+        emit(False, error="Unknown action: " + action)
+    try:
+        handler(payload)
+    except Exception as exc:
+        emit(False, error="Helper error: " + str(exc))
+
+main()
+'''
+
+
+def privileged_variants(argv: list[str]) -> list[list[str]]:
+    variants: list[list[str]] = []
+    if have_command("pkexec"):
+        variants.append(["pkexec"] + argv)
+    if have_command("sudo"):
+        variants.append(["sudo", "-n"] + argv)
+    variants.append(argv)
+    return variants
+
+
+def privileged(action: str, payload: dict, timeout: int = 1800) -> dict:
+    """Jalankan helper root. Di mode test hanya mencatat, tidak mengeksekusi."""
+    LAST_PRIVILEGED.append((action, dict(payload)))
+    if TEST_MODE:
+        return {"ok": True, "steps": [], "simulated": True}
+    argv = ["python3", "-c", HELPER_SOURCE, action,
+            json.dumps(payload, separators=(",", ":"), ensure_ascii=False)]
+    last: dict | None = None
+    for variant in privileged_variants(argv):
+        try:
+            proc = subprocess.run(variant, capture_output=True, text=True,
+                                  timeout=timeout)
+        except (OSError, subprocess.SubprocessError) as exc:
+            last = {"ok": False, "error": str(exc)}
+            continue
+        for line in reversed(proc.stdout.splitlines()):
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                data = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(data, dict) and "ok" in data:
+                if data["ok"]:
+                    return data
+                last = data
+        if proc.returncode == 0 and not proc.stdout.strip():
+            return {"ok": True, "steps": [], "simulated": False}
+        last = last or {"ok": False, "error": proc.stderr.strip() or "helper failed"}
+    return last or {"ok": False, "error": "No privileged method succeeded"}
+
+
+def open_folder(path: str) -> bool:
+    for manager in ("pcmanfm", "thunar", "nautilus", "caja", "nemo"):
+        if have_command(manager):
+            try:
+                subprocess.Popen([command_path(manager), path],
+                                 stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+                return True
+            except OSError:
+                continue
+    return False
+
+
+def gparted_command() -> list[str] | None:
+    path = command_path("gparted")
+    if not Path(path).is_file():
+        return None
+    if Path("/usr/sbin/gparted").is_file():
+        return ["/usr/sbin/gparted"]
+    return [path]
+
+
+def eject_command(disk: dict) -> list[str] | None:
+    """Perintah Eject: optikal memakai eject, USB/power-off memakai udisksctl."""
+    device = str(disk.get("path") or "")
+    if not device.startswith("/dev/"):
+        return None
+    if disk.get("type") == "rom" and have_command("eject"):
+        return [command_path("eject"), device]
+    if disk.get("removable") and have_command("udisksctl"):
+        return [command_path("udisksctl"), "power-off", "-b", device]
+    return None
+
+
+# ---------------------------------------------------------------- self-test
+
+def self_test() -> None:
+    compile(HELPER_SOURCE, "<udm-helper>", "exec")
+    cfg = default_config()
+    cfg["mount_root"] = "/nonexistent-udm-self-test"
+    assert cfg["mode"] == "775" and cfg["chown"] is True
+    assert next_data_path(cfg).endswith("/Data1"), next_data_path(cfg)
+
+    cfg["assignments"] = {"uuid-1": {"path": cfg["mount_root"] + "/Data1"}}
+    assert next_data_path(cfg).endswith("/Data2"), next_data_path(cfg)
+
+    assert valid_path("/mnt/Data1") is True
+    assert valid_path("/mnt/../etc") is False
+    assert ".dm-card" in CSS and ".dm-button:hover" in CSS
+    assert "remove_dirs" in HELPER_SOURCE and "os.rmdir" in HELPER_SOURCE
+    assert "def fstab_targets():" in HELPER_SOURCE
+    assert "uid=" in fs_options("ntfs", 1000, 1000)
+    assert "uid=" not in fs_options("ext4", 1000, 1000)
+    line = fstab_line("abc-123", "/mnt/Data1", "ext4", "defaults,noatime,nofail")
+    assert line.startswith("UUID=abc-123\t/mnt/Data1\text4\t")
+    assert line.endswith("\t0\t0")
+
+    sample = json.dumps({"blockdevices": [
+        {"name": "sda", "type": "disk", "rm": False, "children": [
+            {"name": "sda1", "path": "/dev/sda1", "type": "part",
+             "fstype": "ext4", "uuid": "u1", "size": "100G",
+             "mountpoint": None, "label": "Data"},
+            {"name": "sda2", "path": "/dev/sda2", "type": "part",
+             "fstype": "ext4", "uuid": "u2", "size": "30G",
+             "mountpoint": "/", "label": None},
+            {"name": "sda3", "path": "/dev/sda3", "type": "part",
+             "fstype": "swap", "uuid": "u3", "size": "2G",
+             "mountpoint": "[SWAP]", "label": None},
+        ]},
+        {"name": "sdb", "type": "disk", "rm": True, "model": "USB Drive",
+         "children": [
+             {"name": "sdb1", "path": "/dev/sdb1", "type": "part",
+              "fstype": "exfat", "uuid": "u4", "size": "64G",
+              "mountpoint": "/mnt/Data1", "label": "USB"},
+         ]},
+    ]})
+    disks = parse_disks(sample)
+    assert [d["name"] for d in disks] == ["sda", "sdb"], disks
+    parts = disks[0]["partitions"]
+    assert [p["name"] for p in parts] == ["sda1", "sda2", "sda3"]
+    assert parts[0]["usable"] is True
+    assert parts[1]["system"] is True and parts[1]["usable"] is False
+    assert disks[0]["removable"] is False and disks[1]["removable"] is True
+    assert disks[1]["partitions"][0]["mountpoint"] == "/mnt/Data1"
+    assert len(parse_lsblk(sample)) == 4
+    assert parse_size("512M") == 512 * 1024**2
+    assert eject_command(disks[1]) is not None
+
+    two = [{"uuid": "a1"}, {"uuid": "a2"}, {"uuid": "a3"}]
+    alloc_cfg = default_config()
+    alloc_cfg["mount_root"] = "/nonexistent-udm-self-test"
+    alloc_cfg["assignments"] = {}
+    allocated = allocate_paths(alloc_cfg, two)
+    assert [allocated[d["uuid"]].rsplit("/", 1)[-1] for d in two] == [
+        "Data1", "Data2", "Data3"], allocated
+
+    assert len(privileged_variants(["python3"])) >= 2
+    result = privileged("apply", {"uuid": "u1", "path": "/mnt/Data1",
+                                  "fstype": "ext4", "permanent": True})
+    assert result["ok"] and LAST_PRIVILEGED[-1][0] == "apply"
+    assert gparted_command() is not None
+    rows = dict(app_info_rows())
+    assert [key for key, _value in app_info_rows()] == [
+        "Apps", "Developer", "Version", "Maintainer", "License"]
+    assert rows["Apps"] == APP_NAME and rows["Version"] == "0.0.1-Beta"
+    print("DISK_MANAGER_OK sidebar + mounted partitions + Unmount + Eject + "
+          "fstab/UUID + Data1/Data2 + chmod/chown + Trash + bar + "
+          "GParted + temp folder cleanup + pkexec helper OK", flush=True)
+
+
+# --------------------------------------------------------------------- GUI
+
+def dm_scroll() -> Gtk.ScrolledWindow:
+    """Scrollbar nyata dan kontras, bukan overlay tipis yang menyatu."""
+    scroll = Gtk.ScrolledWindow()
+    if hasattr(scroll, "set_overlay_scrolling"):
+        scroll.set_overlay_scrolling(False)
+    scroll.get_style_context().add_class("dm-scroll")
+    return scroll
+
+
+def icon_image(name: str, size=Gtk.IconSize.BUTTON) -> Gtk.Image:
+    """Ikon dari tema ikon sistem (IceWM/GTK), dengan fallback aman."""
+    theme = Gtk.IconTheme.get_default()
+    if not theme.has_icon(name):
+        name = "drive-harddisk"
+    return Gtk.Image.new_from_icon_name(name, size)
+
+
+def button_with_icon(label: str, icon_name: str) -> Gtk.Button:
+    button = Gtk.Button()
+    button.get_style_context().add_class("dm-button")
+    box = Gtk.Box(spacing=5)
+    box.pack_start(icon_image(icon_name), False, False, 0)
+    box.pack_start(Gtk.Label(label=label), False, False, 0)
+    button.add(box)
+    return button
+
+
+def apply_css() -> None:
+    """Berikan kedalaman visual tanpa mengubah preferensi/taskbar IceWM."""
+    try:
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS.encode("utf-8"))
+        screen = Gdk.Screen.get_default()
+        if screen is not None:
+            Gtk.StyleContext.add_provider_for_screen(
+                screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def disk_icon(disk: dict) -> str:
+    if disk.get("type") == "rom":
+        return "media-optical"
+    if disk.get("removable"):
+        return "drive-removable-media-usb"
+    return "drive-harddisk"
+
+
+class UsageBar(Gtk.DrawingArea):
+    """Bar pemakaian: abu-abu saat tidak aktif, biru + border biru saat aktif."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.set_size_request(140, 26)
+        self.set_hexpand(True)
+        self.set_halign(Gtk.Align.FILL)
+        self.used_fraction = 0.0
+        self.active = False
+        self.text = ""
+        self.connect("draw", self._on_draw)
+
+    def set_usage(self, used_fraction: float, active: bool, text: str = "") -> None:
+        self.used_fraction = max(0.0, min(1.0, used_fraction))
+        self.active = bool(active)
+        self.text = text
+        self.queue_draw()
+
+    @staticmethod
+    def _rounded(cr, x, y, w, h, radius) -> None:
+        r = min(radius, h / 2, w / 2)
+        cr.move_to(x + r, y)
+        cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+        cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+        cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+        cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+        cr.close_path()
+
+    def _on_draw(self, _widget, cr) -> bool:
+        width = self.get_allocated_width()
+        height = self.get_allocated_height()
+        if width < 8 or height < 8:
+            return False
+        x, y = 2, 2
+        w, h = width - 4, height - 4
+
+        # bayangan lembut di bawah bar
+        cr.save()
+        cr.translate(0, 1)
+        self._rounded(cr, x, y, w, h, 5)
+        cr.set_source_rgba(0, 0, 0, 0.10)
+        cr.fill()
+        cr.restore()
+
+        track = cairo.LinearGradient(x, y, x, y + h)
+        if self.active:
+            track.add_color_stop_rgb(0.0, 0.92, 0.94, 0.98)
+            track.add_color_stop_rgb(1.0, 0.82, 0.86, 0.92)
+        else:
+            track.add_color_stop_rgb(0.0, 0.82, 0.84, 0.87)
+            track.add_color_stop_rgb(1.0, 0.72, 0.75, 0.79)
+        self._rounded(cr, x, y, w, h, 5)
+        cr.set_source(track)
+        cr.fill()
+
+        if self.active:
+            used_w = w * self.used_fraction
+            if used_w > 0:
+                cr.save()
+                self._rounded(cr, x, y, w, h, 5)
+                cr.clip()
+                fill = cairo.LinearGradient(x, y, x, y + h)
+                fill.add_color_stop_rgb(0.0, 0.28, 0.56, 0.96)
+                fill.add_color_stop_rgb(1.0, 0.10, 0.32, 0.82)
+                cr.set_source(fill)
+                cr.rectangle(x, y, used_w, h)
+                cr.fill()
+                # kilau atas supaya tidak terlihat flat
+                cr.set_source_rgba(1, 1, 1, 0.20)
+                cr.rectangle(x, y, used_w, 3)
+                cr.fill()
+                cr.restore()
+            self._rounded(cr, x, y, w, h, 5)
+            cr.set_source_rgb(0.12, 0.45, 0.94)
+            cr.set_line_width(2)
+            cr.stroke()
+            if self.text:
+                # Tanpa kotak dan tanpa border: angka hitam polos.
+                max_text_w = max(12.0, w - 16)
+                font_size = 11.0
+                cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL,
+                                    cairo.FONT_WEIGHT_BOLD)
+                cr.set_font_size(font_size)
+                ext = cr.text_extents(self.text)
+                if ext.width > max_text_w:
+                    font_size = max(6.0, font_size * max_text_w / ext.width)
+                    cr.set_font_size(font_size)
+                    ext = cr.text_extents(self.text)
+                text_x = x + (w - ext.width) / 2 - ext.x_bearing
+                text_y = y + (h - ext.height) / 2 - ext.y_bearing
+
+                cr.set_source_rgb(0, 0, 0)
+                cr.move_to(text_x, text_y)
+                cr.show_text(self.text)
+        return False
+
+
+class DriveRow(Gtk.Frame):
+    def __init__(self, app: "DiskManagerApp", device: dict, cfg: dict,
+                 suggested_path: str | None = None) -> None:
+        super().__init__()
+        self.app = app
+        self.device = device
+        self.cfg = cfg
+        self.locked = bool(device.get("system"))
+        label_box = Gtk.Box(spacing=6)
+        label_box.pack_start(
+            icon_image("folder" if device.get("mountpoint") else "drive-harddisk"),
+            False, False, 0)
+        name_label = Gtk.Label(label=(
+            f"{device['name']}  •  {device['fstype'] or 'no FS'}  •  "
+            f"{human(device['size'])}"), xalign=0)
+        name_label.set_line_wrap(True)
+        name_label.set_max_width_chars(44)
+        label_box.pack_start(name_label, False, False, 0)
+        self.set_label_widget(label_box)
+        self.get_style_context().add_class("frame")
+        self.get_style_context().add_class("dm-card")
+
+        assignment = cfg.get("assignments", {}).get(device.get("uuid", ""), {})
+        mounted_path = device.get("mountpoint") if not self.locked else None
+        self.path_entry = Gtk.Entry()
+        self.path_entry.get_style_context().add_class("dm-entry")
+        self.path_entry.set_text(str(
+            mounted_path or assignment.get("path") or suggested_path
+            or next_data_path(cfg)))
+        self.path_entry.set_width_chars(24)
+
+        self.fs_combo = Gtk.ComboBoxText()
+        self.fs_combo.get_style_context().add_class("dm-combo")
+        options = [device["fstype"]] + [
+            fs for fs in ("ext4", "xfs", "btrfs", "ntfs3", "exfat", "vfat")
+            if fs != device["fstype"]]
+        for fs in options:
+            self.fs_combo.append(fs, fs)
+        self.fs_combo.set_active(0)
+
+        self.mode_combo = Gtk.ComboBoxText()
+        self.mode_combo.get_style_context().add_class("dm-combo")
+        self.mode_combo.append("permanent", "Permanent (fstab)")
+        self.mode_combo.append("temporary", "Temporary")
+        wanted = "permanent" if assignment.get("permanent", cfg["default_permanent"]) else "temporary"
+        self.mode_combo.set_active_id(wanted)
+
+        self.bar = UsageBar()
+        self.usage_label = Gtk.Label(label="", xalign=0)
+        self.usage_label.set_line_wrap(True)
+        self.usage_label.set_hexpand(True)
+        self.usage_label.set_selectable(True)
+
+        grid = Gtk.Grid(column_spacing=8, row_spacing=6, margin=10)
+        row = 0
+        grid.attach(Gtk.Label(label="Device", xalign=0), 0, row, 1, 1)
+        grid.attach(Gtk.Label(label=device["path"], xalign=0), 1, row, 2, 1)
+        grid.attach(Gtk.Label(label="UUID", xalign=0), 0, row + 1, 1, 1)
+        uuid_label = Gtk.Label(label=device["uuid"], xalign=0)
+        uuid_label.set_line_wrap(True)
+        uuid_label.set_max_width_chars(36)
+        uuid_label.set_selectable(True)
+        grid.attach(uuid_label, 1, row + 1, 2, 1)
+        grid.attach(Gtk.Label(label="Label", xalign=0), 0, row + 2, 1, 1)
+        grid.attach(Gtk.Label(label=device["label"] or "-", xalign=0),
+                    1, row + 2, 2, 1)
+        grid.attach(Gtk.Label(label="Mount point", xalign=0), 0, row + 3, 1, 1)
+        grid.attach(self.path_entry, 1, row + 3, 2, 1)
+        grid.attach(Gtk.Label(label="File system", xalign=0), 0, row + 4, 1, 1)
+        grid.attach(self.fs_combo, 1, row + 4, 1, 1)
+        grid.attach(Gtk.Label(label="Mount type", xalign=0), 0, row + 5, 1, 1)
+        grid.attach(self.mode_combo, 1, row + 5, 1, 1)
+        grid.attach(self.bar, 0, row + 6, 3, 1)
+        grid.attach(self.usage_label, 0, row + 7, 3, 1)
+
+        button_box = Gtk.Box(spacing=6)
+        apply_btn = button_with_icon("Apply / Mount", "list-add")
+        apply_btn.connect("clicked", self.on_apply)
+        button_box.pack_start(apply_btn, False, False, 0)
+        unmount_btn = button_with_icon("Unmount", "list-remove")
+        unmount_btn.connect("clicked", self.on_unmount)
+        button_box.pack_start(unmount_btn, False, False, 0)
+        open_btn = button_with_icon("Open Folder", "system-file-manager")
+        open_btn.connect("clicked", self.on_open)
+        button_box.pack_start(open_btn, False, False, 0)
+        trash_btn = button_with_icon("Open Trash", "user-trash")
+        trash_btn.connect("clicked", self.on_trash)
+        button_box.pack_start(trash_btn, False, False, 0)
+        fix_btn = button_with_icon("Fix Permissions", "preferences-system")
+        fix_btn.connect("clicked", self.on_fixperms)
+        button_box.pack_start(fix_btn, False, False, 0)
+        grid.attach(button_box, 0, row + 8, 3, 1)
+
+        if self.locked:
+            for widget in (self.path_entry, self.fs_combo, self.mode_combo,
+                           apply_btn, unmount_btn, trash_btn, fix_btn):
+                widget.set_sensitive(False)
+                widget.set_tooltip_text(
+                    "System partition: mount/unmount and permissions are "
+                    "disabled to protect the system.")
+            warning = Gtk.Label(
+                label="System partition — view/open only.", xalign=0)
+            warning.get_style_context().add_class("dim-label")
+            grid.attach(warning, 0, row + 9, 3, 1)
+
+        self.add(grid)
+        self.refresh_usage()
+
+    def current_path(self) -> str:
+        return self.path_entry.get_text().strip()
+
+    def refresh_usage(self) -> None:
+        info = usage_of(self.current_path())
+        if info is None or not info["total"]:
+            self.bar.set_usage(0.0, False, "")
+            self.usage_label.set_label("")
+            return
+        used_fraction = info["used"] / info["total"]
+        used_pct = used_fraction * 100
+        self.bar.set_usage(used_fraction, True, f"{used_pct:.0f}%")
+        self.usage_label.set_markup(
+            f"<b>{used_pct:.0f}%</b> used  •  "
+            f"Used {human(info['used'])}  •  Free {human(info['free'])}  •  "
+            f"Total {human(info['total'])}")
+
+    def _payload(self) -> dict:
+        cfg = self.cfg
+        return {
+            "uuid": self.device["uuid"],
+            "path": self.current_path(),
+            "fstype": self.fs_combo.get_active_text() or self.device["fstype"],
+            "opts": fs_options(self.fs_combo.get_active_text()
+                               or self.device["fstype"]),
+            "permanent": self.mode_combo.get_active_id() == "permanent",
+            "mode": cfg["mode"],
+            "chown": cfg["chown"],
+            "chmod_recursive": cfg["chmod_recursive"],
+            "trash": cfg["trash"],
+            "uid": os.getuid(),
+            "gid": os.getgid(),
+        }
+
+    def on_apply(self, _button) -> None:
+        path = self.current_path()
+        if not valid_path(path):
+            self.app.log(f"ERROR: invalid mount point: {path}")
+            return
+        payload = self._payload()
+        self.app.log(f"Mounting {self.device['path']} -> {path} "
+                     f"({'permanent' if payload['permanent'] else 'temporary'}) ...")
+        self.app.run_async(
+            lambda: privileged("apply", payload),
+            lambda result: self._after_apply(result, payload))
+
+    def _after_apply(self, result: dict, payload: dict) -> None:
+        if not result.get("ok"):
+            self.app.log("Mount failed: " + str(result.get("error")))
+            return
+        assignments = self.cfg.setdefault("assignments", {})
+        assignments[self.device["uuid"]] = {
+            "path": payload["path"], "permanent": payload["permanent"],
+            "fstype": payload["fstype"]}
+        save_config(self.cfg)
+        self.app.log(f"OK: {payload['path']} ready to use "
+                     f"(chmod {payload['mode']}, chown -R "
+                     f"{payload['uid']}:{payload['gid']}"
+                     f"{', Trash' if payload['trash'] else ''}).")
+        GLib.idle_add(self.refresh_usage)
+
+    def on_unmount(self, _button) -> None:
+        path = self.current_path()
+        self.app.log(f"Unmounting {path} ...")
+        removable = [] if self.mode_combo.get_active_id() == "permanent" else [path]
+
+        def done(result: dict) -> None:
+            status = "OK" if result.get("ok") else \
+                "FAILED: " + str(result.get("error"))
+            self.app.log(f"Unmount {path}: {status}")
+            self.app.log_removed_dirs(result)
+            GLib.idle_add(self.refresh_usage)
+
+        self.app.run_async(
+            lambda: privileged("unmount_all", {"paths": [path],
+                                              "remove_dirs": removable}), done)
+
+    def on_open(self, _button) -> None:
+        path = self.current_path()
+        if not os.path.ismount(path):
+            self.app.log(f"{path} is not mounted.")
+            return
+        if not open_folder(path):
+            self.app.log("No file manager found (pcmanfm/thunar/nautilus).")
+
+    def on_trash(self, _button) -> None:
+        path = self.current_path()
+        if not os.path.ismount(path):
+            self.app.log(f"{path} is not mounted; Trash is unavailable.")
+            return
+        trash = os.path.join(path, f".Trash-{os.getuid()}", "files")
+        if not Path(trash).is_dir():
+            self.app.log("Trash folder missing; creating it now ...")
+            payload = self._payload()
+            payload.pop("uuid", None)
+
+            def done(result: dict) -> None:
+                if result.get("ok"):
+                    self.app.log("Trash folder created.")
+                    GLib.idle_add(self._open_trash, trash)
+                else:
+                    self.app.log("Failed to create Trash: " + str(result.get("error")))
+
+            self.app.run_async(lambda: privileged("fixperms", payload), done)
+            return
+        self._open_trash(trash)
+
+    def _open_trash(self, trash: str) -> None:
+        if not open_folder(trash):
+            self.app.log("No file manager available to open Trash.")
+
+    def on_fixperms(self, _button) -> None:
+        path = self.current_path()
+        if not os.path.ismount(path):
+            self.app.log(f"{path} is not mounted.")
+            return
+        payload = self._payload()
+        payload.pop("uuid", None)
+        self.app.log(f"Fixing permissions on {path} -> "
+                     f"{os.getuid()}:{os.getgid()} / {payload['mode']} ...")
+        self.app.run_async(
+            lambda: privileged("fixperms", payload),
+            lambda result: self.app.log(
+                "Permissions fixed."
+                if result.get("ok") else
+                "Failed to fix permissions: " + str(result.get("error"))))
+
+
+class DiskSidebarRow(Gtk.ListBoxRow):
+    def __init__(self, disk: dict) -> None:
+        super().__init__()
+        self.disk = disk
+        outer = Gtk.Box(spacing=8, margin=8)
+        outer.pack_start(
+            icon_image(disk_icon(disk), Gtk.IconSize.LARGE_TOOLBAR),
+            False, False, 0)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        title = Gtk.Label(
+            label=f"<b>{disk['name']}</b>  {human(disk['size'])}",
+            use_markup=True, xalign=0)
+        title.set_line_wrap(True)
+        title.set_max_width_chars(28)
+        title.get_style_context().add_class("dm-row-title")
+        detail = disk.get("model") or ("Optical disc" if disk["type"] == "rom"
+                                       else "Disk")
+        if disk.get("removable"):
+            detail += "  •  Removable"
+        if disk.get("mountpoint"):
+            detail += f"  •  {disk['mountpoint']}"
+        sub = Gtk.Label(label=detail, xalign=0)
+        sub.set_line_wrap(True)
+        sub.set_max_width_chars(32)
+        sub.get_style_context().add_class("dim-label")
+        sub.get_style_context().add_class("dm-row-sub")
+        box.pack_start(title, False, False, 0)
+        box.pack_start(sub, False, False, 0)
+        outer.pack_start(box, True, True, 0)
+        self.add(outer)
+
+
+class PartitionSidebarRow(Gtk.ListBoxRow):
+    def __init__(self, part: dict) -> None:
+        super().__init__()
+        self.part = part
+        if part.get("mountpoint"):
+            icon = "folder"
+        elif part.get("system"):
+            icon = "system-run"
+        else:
+            icon = "drive-harddisk"
+        outer = Gtk.Box(spacing=8, margin=8)
+        outer.pack_start(icon_image(icon, Gtk.IconSize.LARGE_TOOLBAR),
+                         False, False, 0)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        title = Gtk.Label(
+            label=f"<b>{part['name']}</b>  {human(part['size'])}",
+            use_markup=True, xalign=0)
+        title.set_line_wrap(True)
+        title.set_max_width_chars(28)
+        title.get_style_context().add_class("dm-row-title")
+        status = part.get("mountpoint") or (
+            "System" if part.get("system") else "Available")
+        sub = Gtk.Label(
+            label=f"{part.get('fstype') or 'no FS'}  •  {status}", xalign=0)
+        sub.set_line_wrap(True)
+        sub.set_max_width_chars(32)
+        sub.get_style_context().add_class("dim-label")
+        sub.get_style_context().add_class("dm-row-sub")
+        box.pack_start(title, False, False, 0)
+        box.pack_start(sub, False, False, 0)
+        outer.pack_start(box, True, True, 0)
+        self.add(outer)
+
+
+class DiskManagerApp(Gtk.Window):
+    def show_all(self):
+        """show_all tidak boleh menghidupkan lagi panel About yang tersembunyi."""
+        super().show_all()
+        if hasattr(self, "about_view"):
+            selected = self.disk_list.get_selected_row()
+            self._show_about_pane(bool(getattr(selected, "is_about", False)))
+
+    def __init__(self) -> None:
+        super().__init__(title=APP_NAME)
+        self.set_icon_name("ughost-disk-manager")
+        self.get_style_context().add_class("dm-window")
+        self.cfg = load_config()
+        self.disks: list[dict] = []
+        self._disk_unmount_paths: list[str] = []
+        self.set_default_size(1040, 760)
+        self.set_border_width(10)
+        main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.add(main_box)
+
+        header = Gtk.Box(spacing=10)
+        header.get_style_context().add_class("dm-header")
+        brand = Gtk.Box(spacing=8)
+        brand.pack_start(
+            icon_image("ughost-disk-manager", Gtk.IconSize.LARGE_TOOLBAR),
+            False, False, 0)
+        brand_text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        title = Gtk.Label(label=APP_NAME, xalign=0)
+        title.get_style_context().add_class("dm-title")
+        subtitle = Gtk.Label(label="Manage drives, partitions, and mount points", xalign=0)
+        subtitle.get_style_context().add_class("dm-brand-sub")
+        brand_text.pack_start(title, False, False, 0)
+        brand_text.pack_start(subtitle, False, False, 0)
+        brand.pack_start(brand_text, False, False, 0)
+        header.pack_start(brand, False, False, 0)
+        header.pack_start(Gtk.Label(), True, True, 0)
+        for label, icon, callback in (
+                ("Refresh", "view-refresh", self.on_refresh),
+                ("Mount All", "drive-harddisk", self.on_mount_all),
+                ("Open GParted", "gparted", self.on_gparted),
+                ("Settings", "preferences-system", self.on_settings)):
+            button = button_with_icon(label, icon)
+            button.connect("clicked", callback)
+            header.pack_start(button, False, False, 0)
+        main_box.pack_start(header, False, False, 0)
+        head_sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+        head_sep.get_style_context().add_class("dm-separator")
+        main_box.pack_start(head_sep, False, False, 0)
+
+        paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        self.paned = paned
+        self.paned_ratio = 0.29
+        self._paned_setting = False
+        paned.set_position(280)
+        paned.connect("notify::position", self.on_paned_position)
+        self.connect("size-allocate", self.on_window_size_allocate)
+
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        left.get_style_context().add_class("dm-side")
+        left_title = Gtk.Label(label="<b>Drives</b>", use_markup=True, xalign=0)
+        left_title.get_style_context().add_class("dm-section")
+        left.pack_start(left_title, False, False, 0)
+        self.disk_list = Gtk.ListBox()
+        self.disk_list.get_style_context().add_class("dm-list")
+        self.disk_list.connect("row-selected", self.on_disk_selected)
+        disk_scroll = dm_scroll()
+        disk_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        disk_scroll.add(self.disk_list)
+        left.pack_start(disk_scroll, True, True, 0)
+        paned.pack1(left, True, False)
+
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+
+        # Ringkasan drive di atas Partitions: rata tengah, ikon besar di
+        # antara nama perangkat dan keterangan Internal/External.
+        hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        hero.get_style_context().add_class("dm-hero")
+        hero.set_halign(Gtk.Align.CENTER)
+        hero.set_hexpand(True)
+
+        self.disk_title = Gtk.Label(label="Select a drive")
+        self.disk_title.set_use_markup(True)
+        self.disk_title.set_line_wrap(True)
+        self.disk_title.set_max_width_chars(44)
+        self.disk_title.set_halign(Gtk.Align.CENTER)
+        self.disk_title.set_justify(Gtk.Justification.CENTER)
+        self.disk_title.get_style_context().add_class("dm-hero-title")
+
+        icon_frame = Gtk.Box()
+        icon_frame.get_style_context().add_class("dm-hero-icon-frame")
+        icon_frame.set_halign(Gtk.Align.CENTER)
+        self.hero_icon = icon_image("drive-harddisk", Gtk.IconSize.DIALOG)
+        self.hero_icon.set_pixel_size(64)
+        icon_frame.add(self.hero_icon)
+
+        self.disk_meta = Gtk.Label(label="")
+        self.disk_meta.set_line_wrap(True)
+        self.disk_meta.set_max_width_chars(52)
+        self.disk_meta.set_halign(Gtk.Align.CENTER)
+        self.disk_meta.set_justify(Gtk.Justification.CENTER)
+        self.disk_meta.get_style_context().add_class("dm-hero-meta")
+
+        disk_buttons = Gtk.Box(spacing=6)
+        disk_buttons.set_halign(Gtk.Align.CENTER)
+        self.unmount_disk_btn = button_with_icon("Unmount Disk", "list-remove")
+        self.unmount_disk_btn.connect("clicked", self.on_unmount_disk)
+        disk_buttons.pack_start(self.unmount_disk_btn, False, False, 0)
+        self.eject_btn = button_with_icon("Eject", "media-eject")
+        self.eject_btn.connect("clicked", self.on_eject)
+        disk_buttons.pack_start(self.eject_btn, False, False, 0)
+
+        hero.pack_start(self.disk_title, False, False, 0)
+        hero.pack_start(icon_frame, False, False, 0)
+        hero.pack_start(self.disk_meta, False, False, 0)
+        hero.pack_start(disk_buttons, False, False, 0)
+        right.pack_start(hero, False, False, 0)
+        self.hero_box = hero
+
+        part_title = Gtk.Label(label="<b>Partitions</b>", use_markup=True, xalign=0)
+        part_title.get_style_context().add_class("dm-section")
+        right.pack_start(part_title, False, False, 0)
+        self.part_title_label = part_title
+        self.part_list = Gtk.ListBox()
+        self.part_list.get_style_context().add_class("dm-list")
+        self.part_list.connect("row-selected", self.on_part_selected)
+        part_scroll = dm_scroll()
+        part_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        part_scroll.set_size_request(-1, 140)
+        part_scroll.add(self.part_list)
+        right.pack_start(part_scroll, False, True, 0)
+        self.part_scroll_box = part_scroll
+
+        self.action_holder = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        action_scroll = dm_scroll()
+        action_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        action_scroll.add(self.action_holder)
+        right.pack_start(action_scroll, True, True, 0)
+        self.action_scroll_box = action_scroll
+
+        self.about_view = self._build_about_view()
+        right.pack_start(self.about_view, True, True, 0)
+        self.about_view.hide()
+        paned.pack2(right, True, False)
+        main_box.pack_start(paned, True, True, 0)
+
+        self.status = Gtk.TextView()
+        self.status.get_style_context().add_class("dm-status")
+        self.status.set_editable(False)
+        self.status.set_monospace(True)
+        status_frame = Gtk.Frame(label="Activity")
+        status_frame.get_style_context().add_class("dm-status-frame")
+        status_sw = dm_scroll()
+        status_sw.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        status_sw.set_size_request(-1, 100)
+        status_sw.add(self.status)
+        status_frame.add(status_sw)
+        main_box.pack_start(status_frame, False, True, 0)
+
+        self.usage_timer_id = GLib.timeout_add_seconds(1, self.tick_usage)
+        self.connect("destroy", self.on_destroy)
+        self.refresh()
+        self.log("Ready. Select a drive on the left, then a partition on the right.")
+
+    def _build_about_view(self) -> Gtk.Widget:
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=8)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        card.get_style_context().add_class("dm-card")
+        icon = icon_image("ughost-disk-manager", Gtk.IconSize.DIALOG)
+        icon.set_pixel_size(48)
+        icon.set_halign(Gtk.Align.CENTER)
+        card.pack_start(icon, False, False, 0)
+        heading = Gtk.Label(label="About")
+        heading.get_style_context().add_class("dm-hero-title")
+        heading.set_halign(Gtk.Align.CENTER)
+        card.pack_start(heading, False, False, 0)
+        grid = Gtk.Grid(column_spacing=10, row_spacing=4, margin=6)
+        for row, (key, value) in enumerate(app_info_rows()):
+            name = Gtk.Label(label=key, xalign=0, yalign=0)
+            name.set_markup(f"<b>{key}</b>")
+            grid.attach(name, 0, row, 1, 1)
+            text = Gtk.Label(label=value, xalign=0, yalign=0)
+            text.set_line_wrap(True)
+            text.set_max_width_chars(42)
+            grid.attach(text, 1, row, 1, 1)
+        card.pack_start(grid, False, False, 0)
+        outer.pack_start(card, False, False, 0)
+        return outer
+
+    def _show_about_pane(self, active: bool) -> None:
+        """Tampilkan About sebagai entri terakhir di daftar kiri."""
+        self.about_view.set_visible(active)
+        self.hero_box.set_visible(not active)
+        self.part_title_label.set_visible(not active)
+        self.part_scroll_box.set_visible(not active)
+        self.action_scroll_box.set_visible(not active)
+
+    def log(self, text: str) -> None:
+        def add() -> None:
+            buffer = self.status.get_buffer()
+            end = buffer.get_end_iter()
+            stamp = time.strftime("%H:%M:%S")
+            buffer.insert(end, f"[{stamp}] {text}\n")
+            buffer.place_cursor(buffer.get_end_iter())
+        GLib.idle_add(add)
+
+    def run_async(self, worker, done) -> None:
+        def run() -> None:
+            try:
+                result = worker()
+            except Exception as exc:  # noqa: BLE001
+                result = {"ok": False, "error": f"{exc}\n{traceback.format_exc()}"}
+            GLib.idle_add(done, result)
+        threading.Thread(target=run, daemon=True).start()
+
+    def mounted_paths(self) -> list[str]:
+        paths: list[str] = []
+        for disk in self.disks:
+            for part in disk.get("partitions", []):
+                mount = part.get("mountpoint")
+                if mount and not part.get("system") and valid_path(mount):
+                    paths.append(mount)
+        return paths
+
+    def selected_disk(self) -> dict | None:
+        row = self.disk_list.get_selected_row()
+        return row.disk if row is not None and hasattr(row, "disk") else None
+
+    def on_destroy(self, _window) -> None:
+        if getattr(self, "usage_timer_id", None):
+            GLib.source_remove(self.usage_timer_id)
+            self.usage_timer_id = None
+        Gtk.main_quit()
+
+    def on_paned_position(self, paned, _pspec) -> None:
+        if self._paned_setting:
+            return
+        width = paned.get_allocated_width()
+        if width > 0:
+            self.paned_ratio = max(0.20, min(0.50,
+                                             paned.get_position() / width))
+
+    def on_window_size_allocate(self, _window, allocation) -> None:
+        width = max(1, allocation.width - 2 * self.get_border_width())
+        position = int(width * self.paned_ratio)
+        position = max(220, min(position, int(width * 0.55)))
+        if width < 640:
+            position = min(position, int(width * 0.45))
+        self._paned_setting = True
+        self.paned.set_position(position)
+        self._paned_setting = False
+
+    def tick_usage(self) -> bool:
+        """Refresh usage bars in place; no list rebuild and no focus loss."""
+        try:
+            for child in self.action_holder.get_children():
+                if isinstance(child, DriveRow) and child.get_visible():
+                    child.refresh_usage()
+        except Exception:  # noqa: BLE001 - UI timer must never kill the app
+            pass
+        return True
+
+    def refresh(self) -> None:
+        previous = self.selected_disk()
+        wanted = previous["name"] if previous else None
+        for child in self.disk_list.get_children():
+            self.disk_list.remove(child)
+        self.disks = list_disks()
+        if not self.disks:
+            empty = Gtk.Label(label="No drives detected.")
+            self.disk_list.add(empty)
+        else:
+            for disk in self.disks:
+                self.disk_list.add(DiskSidebarRow(disk))
+        about_row = Gtk.ListBoxRow()
+        about_row.is_about = True
+        about_row.set_tooltip_text("About")
+        about_cell = Gtk.Box(spacing=8, margin=4)
+        about_cell.pack_start(icon_image("help-about", Gtk.IconSize.MENU), False, False, 0)
+        about_cell.pack_start(Gtk.Label(label="About", xalign=0), True, True, 0)
+        about_row.add(about_cell)
+        self.disk_list.add(about_row)
+        self.show_all()
+        rows = self.disk_list.get_children()
+        drive_rows = [row for row in rows if hasattr(row, "disk")]
+        target = next((row for row in drive_rows
+                       if getattr(row, "disk", {}).get("name") == wanted), None)
+        if target is None and drive_rows:
+            target = drive_rows[0]
+        if target is not None:
+            self.disk_list.select_row(target)
+        if (getattr(self.disk_list.get_selected_row(), "is_about", False)
+                and drive_rows):
+            self.disk_list.select_row(drive_rows[0])
+        self._show_about_pane(False)
+
+    def on_disk_selected(self, _list, row) -> None:
+        for child in self.part_list.get_children():
+            self.part_list.remove(child)
+        for child in self.action_holder.get_children():
+            self.action_holder.remove(child)
+        about_selected = getattr(row, "is_about", False)
+        self._show_about_pane(about_selected)
+        if about_selected:
+            return
+        if row is None or not hasattr(row, "disk"):
+            self.disk_title.set_label("Select a drive")
+            self.disk_meta.set_label("")
+            self.hero_icon.set_from_icon_name("drive-harddisk", Gtk.IconSize.DIALOG)
+            self.hero_icon.set_pixel_size(64)
+            self.hero_icon.set_tooltip_text("")
+            self.unmount_disk_btn.set_sensitive(False)
+            self.eject_btn.set_sensitive(False)
+            return
+        disk = row.disk
+        self._disk_unmount_paths = [
+            part["mountpoint"] for part in disk["partitions"]
+            if part.get("mountpoint") and not part.get("system")]
+        self.unmount_disk_btn.set_sensitive(bool(self._disk_unmount_paths))
+        count = len(disk["partitions"])
+        self.disk_title.set_label(
+            f"<b>{disk['name']}</b>  {disk.get('model') or 'Disk'}  "
+            f"({human(disk['size'])})")
+        kind = "Optical" if disk["type"] == "rom" else (
+            "Removable" if disk.get("removable") else "Internal")
+        self.hero_icon.set_from_icon_name(disk_icon(disk), Gtk.IconSize.DIALOG)
+        self.hero_icon.set_pixel_size(64)
+        self.hero_icon.set_tooltip_text(kind)
+        meta = (f"{kind}  •  {disk['path']}  •  {count} partition"
+                f"{'' if count == 1 else 's'}")
+        if disk.get("mountpoint"):
+            meta += f"  •  mounted at {disk['mountpoint']}"
+        self.disk_meta.set_label(meta)
+        command = eject_command(disk)
+        self.eject_btn.set_sensitive(command is not None)
+        self.eject_btn.set_tooltip_text(
+            " ".join(command) if command else
+            "This drive is not removable / eject command unavailable.")
+        if not disk["partitions"]:
+            self.part_list.add(Gtk.Label(label="No partitions.", xalign=0))
+            self.show_all()
+            self._show_about_pane(False)
+            return
+        paths = allocate_paths(self.cfg, disk["partitions"])
+        for part in disk["partitions"]:
+            key = part.get("uuid") or part.get("path")
+            part["suggested_path"] = paths.get(key)
+            self.part_list.add(PartitionSidebarRow(part))
+        self.show_all()
+        self._show_about_pane(False)
+        rows = self.part_list.get_children()
+        preferred = next((index for index, child in enumerate(rows)
+                          if getattr(child, "part", {}).get("mountpoint")
+                          and not getattr(child, "part", {}).get("system")), 0)
+        self.part_list.select_row(rows[preferred])
+
+    def on_part_selected(self, _list, row) -> None:
+        for child in self.action_holder.get_children():
+            self.action_holder.remove(child)
+        if row is None or not hasattr(row, "part"):
+            return
+        part = row.part
+        if part.get("usable") or (part.get("system") and part.get("fstype")):
+            try:
+                widget = DriveRow(self, part, self.cfg,
+                                  part.get("suggested_path"))
+                self.action_holder.pack_start(widget, False, False, 0)
+            except Exception as exc:  # noqa: BLE001
+                self.action_holder.pack_start(
+                    Gtk.Label(label=f"Failed to load partition: {exc}", xalign=0),
+                    False, False, 0)
+        else:
+            self.action_holder.pack_start(Gtk.Label(
+                label=("This partition has no file system. "
+                       "Use GParted to format it first."),
+                xalign=0, wrap=True), False, False, 0)
+        self.show_all()
+        self._show_about_pane(False)
+
+    def temporary_paths(self, paths: list[str]) -> list[str]:
+        """Mount point yang tidak ditandai permanen boleh dibersihkan."""
+        assignments = self.cfg.get("assignments", {})
+        permanent = {str(v.get("path")) for v in assignments.values()
+                     if v.get("permanent")}
+        return [p for p in paths if p not in permanent]
+
+    def log_removed_dirs(self, result: dict) -> None:
+        removed = sum(1 for step in result.get("steps", [])
+                      if step.get("argv", [""])[0] == "rmdir" and step.get("rc") == 0)
+        if removed:
+            self.log(f"Removed {removed} empty temporary mount folder(s).")
+
+    def on_refresh(self, _button) -> None:
+        self.refresh()
+        self.log("Drive list refreshed.")
+
+    def _mount_all_payload(self) -> dict:
+        cfg = self.cfg
+        assignments = cfg.get("assignments", {}) if isinstance(cfg.get("assignments"), dict) else {}
+        paths: list[str] = []
+        for item in assignments.values():
+            if isinstance(item, dict):
+                path = str(item.get("path") or "").strip()
+                if path:
+                    paths.append(path)
+        # Sertakan target fstab di bawah mount_root agar auto-mount juga dapat chown.
+        root = str(cfg.get("mount_root") or "/mnt").rstrip("/") or "/mnt"
+        try:
+            for line in Path("/etc/fstab").read_text(errors="replace").splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and not line.strip().startswith("#"):
+                    mp = parts[1]
+                    if mp == root or mp.startswith(root + "/"):
+                        paths.append(mp)
+        except OSError:
+            pass
+        seen: set[str] = set()
+        uniq: list[str] = []
+        for p in paths:
+            if p not in seen:
+                seen.add(p)
+                uniq.append(p)
+        return {
+            "paths": uniq,
+            "uid": os.getuid(),
+            "gid": os.getgid(),
+            "mode": cfg.get("mode", "775"),
+            "chown": bool(cfg.get("chown", True)),
+            "chmod": True,
+            "chmod_recursive": bool(cfg.get("chmod_recursive", True)),
+            "trash": bool(cfg.get("trash", True)),
+        }
+
+    def on_mount_all(self, _button) -> None:
+        self.log("Mounting all fstab entries ...")
+        payload = self._mount_all_payload()
+        self.run_async(lambda: privileged("mount_all", payload),
+                       lambda result: (self.log(
+                           "Mount all: OK" if result.get("ok")
+                           else "Mount all failed: " + str(result.get("error"))),
+                           GLib.idle_add(self.refresh)))
+
+    def on_unmount_disk(self, _button) -> None:
+        paths = list(self._disk_unmount_paths)
+        disk = self.selected_disk()
+        if not paths or not disk:
+            return
+        dialog = Gtk.MessageDialog(
+            self, 0, Gtk.MessageType.QUESTION, Gtk.ButtonsType.OK_CANCEL,
+            f"Unmount all mounts on {disk['name']}?\n\n" + "\n".join(paths))
+        response = dialog.run()
+        dialog.destroy()
+        if response != Gtk.ResponseType.OK:
+            return
+        self.log(f"Unmounting disk {disk['name']}: {', '.join(paths)} ...")
+        removable = self.temporary_paths(paths)
+        self.run_async(
+            lambda: privileged("unmount_all", {"paths": paths,
+                                              "remove_dirs": removable}),
+            lambda result: (self.log(
+                f"Unmount disk {disk['name']}: "
+                + ("OK" if result.get("ok")
+                   else "FAILED: " + str(result.get("error")))),
+                self.log_removed_dirs(result),
+                GLib.idle_add(self.refresh)))
+
+    def on_eject(self, _button) -> None:
+        disk = self.selected_disk()
+        if not disk:
+            return
+        command = eject_command(disk)
+        if not command:
+            self.log("This drive cannot be ejected.")
+            return
+        paths = [part["mountpoint"] for part in disk["partitions"]
+                 if part.get("mountpoint") and not part.get("system")]
+        message = (f"Eject {disk['name']} ({disk.get('model') or 'drive'})?"
+                   + ("\nThese will be unmounted first: " + ", ".join(paths) if paths else ""))
+        dialog = Gtk.MessageDialog(self, 0, Gtk.MessageType.QUESTION,
+                                   Gtk.ButtonsType.OK_CANCEL, message)
+        response = dialog.run()
+        dialog.destroy()
+        if response != Gtk.ResponseType.OK:
+            return
+
+        def work() -> dict:
+            if paths:
+                result = privileged("unmount_all", {
+                    "paths": paths, "remove_dirs": self.temporary_paths(paths)})
+                if not result.get("ok"):
+                    return result
+            try:
+                proc = subprocess.run(command, capture_output=True, text=True,
+                                      timeout=120)
+                return {"ok": proc.returncode == 0,
+                        "error": proc.stderr.strip() or None}
+            except (OSError, subprocess.SubprocessError) as exc:
+                return {"ok": False, "error": str(exc)}
+
+        def done(result: dict) -> None:
+            if result.get("ok"):
+                self.log(f"Eject {disk['name']}: OK.")
+            else:
+                self.log(f"Eject {disk['name']} failed: {result.get('error')}")
+            self.log_removed_dirs(result)
+            self.refresh()
+
+        self.run_async(work, done)
+
+    def on_gparted(self, _button) -> None:
+        command = gparted_command()
+        if not command:
+            self.log("GParted is not installed. Install the gparted package first.")
+            return
+        mounted = self.mounted_paths()
+        message = ("GParted will open. These mounts will be temporarily unmounted:\n"
+                   + ("\n".join(mounted) if mounted else "(none)")
+                   + "\n\nContinue?")
+        dialog = Gtk.MessageDialog(self, 0, Gtk.MessageType.QUESTION,
+                                   Gtk.ButtonsType.OK_CANCEL, message)
+        response = dialog.run()
+        dialog.destroy()
+        if response != Gtk.ResponseType.OK:
+            return
+        self.log(f"Opening GParted — temporarily unmounting {len(mounted)} mount(s) ...")
+
+        def work() -> dict:
+            if mounted:
+                result = privileged("unmount_all", {
+                    "paths": mounted, "remove_dirs": self.temporary_paths(mounted)})
+                if not result.get("ok"):
+                    return result
+            try:
+                proc = subprocess.run(command, capture_output=True, text=True,
+                                      timeout=7200)
+                ok = proc.returncode == 0
+                error = proc.stderr.strip() if not ok else None
+            except (OSError, subprocess.SubprocessError) as exc:
+                ok, error = False, str(exc)
+            if not ok:
+                return {"ok": False, "error": error}
+            return privileged("mount_all", self._mount_all_payload())
+
+        def done(result: dict) -> None:
+            if result.get("ok"):
+                self.log("GParted finished; permanent drives remounted.")
+            else:
+                self.log("GParted/remount: " + str(result.get("error")))
+            self.log_removed_dirs(result)
+            self.refresh()
+
+        self.run_async(work, done)
+
+    def on_settings(self, _button) -> None:
+        dialog = Gtk.Dialog(title=T("Ughost Disk Manager Settings"), parent=self,
+                            flags=0,
+                            buttons=(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+                                     Gtk.STOCK_OK, Gtk.ResponseType.OK))
+        area = dialog.get_content_area()
+        grid = Gtk.Grid(column_spacing=8, row_spacing=8, margin=12)
+        entries = {}
+        specs = [
+            ("prefix", "Auto folder prefix", Gtk.Entry),
+            ("mount_root", "Mount root folder", Gtk.Entry),
+            ("mode", "chmod mode (e.g. 775)", Gtk.Entry),
+        ]
+        for index, (key, label, widget_type) in enumerate(specs):
+            grid.attach(Gtk.Label(label=label, xalign=0), 0, index, 1, 1)
+            widget = widget_type()
+            widget.set_text(str(self.cfg[key]))
+            grid.attach(widget, 1, index, 1, 1)
+            entries[key] = widget
+        checks = {}
+        for index, (key, label) in enumerate((
+                ("chown", "chown -R to user when mounting"),
+                ("chmod_recursive", "Also apply chmod recursively (-R)"),
+                ("trash", "Create a Trash folder per drive"),
+                ("default_permanent", "Default mount type: permanent")), start=3):
+            widget = Gtk.CheckButton(label=label)
+            widget.set_active(bool(self.cfg[key]))
+            grid.attach(widget, 1, index, 1, 1)
+            checks[key] = widget
+        area.pack_start(grid, False, False, 0)
+        dialog.show_all()
+        if dialog.run() == Gtk.ResponseType.OK:
+            for key, widget in entries.items():
+                self.cfg[key] = widget.get_text().strip() or self.cfg[key]
+            for key, widget in checks.items():
+                self.cfg[key] = widget.get_active()
+            save_config(self.cfg)
+            self.cfg = load_config()
+            self.log("Settings saved.")
+        dialog.destroy()
+        self.refresh()
+
+
+def install_wheel_guard() -> None:
+    """Wheel hanya untuk scrolling; tidak mengubah combo/spin/scale."""
+    if getattr(install_wheel_guard, "installed", False):
+        return
+    guarded = (Gtk.ComboBox, Gtk.SpinButton, Gtk.Scale, Gtk.ScaleButton)
+
+    def on_scroll(widget, event):
+        parent = widget.get_parent()
+        while parent is not None:
+            if isinstance(parent, Gtk.ScrolledWindow):
+                try:
+                    parent.emit("scroll-event", event.copy())
+                except Exception:  # noqa: BLE001 - event sudah usang
+                    pass
+                return True
+            parent = parent.get_parent()
+        return True
+
+    def neutralise(widget):
+        if isinstance(widget, guarded) and not getattr(
+                widget, "_ughost_wheel_guard", False):
+            setattr(widget, "_ughost_wheel_guard", True)
+            widget.add_events(Gdk.EventMask.SCROLL_MASK)
+            widget.connect("scroll-event", on_scroll)
+        if isinstance(widget, Gtk.Container):
+            for child in widget.get_children():
+                neutralise(child)
+
+    def guarded_show(original):
+        def wrapper(self, *args, **kwargs):
+            neutralise(self)
+            return original(self, *args, **kwargs)
+        return wrapper
+
+    for name in ("show", "show_all"):
+        original = getattr(Gtk.Widget, name, None)
+        if original is not None:
+            setattr(Gtk.Widget, name, guarded_show(original))
+    setattr(install_wheel_guard, "installed", True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=APP_NAME)
+    parser.add_argument("--gui", action="store_true", help="Tampilkan antarmuka")
+    parser.add_argument("--self-test", action="store_true", help="Uji internal")
+    parser.add_argument("--list", action="store_true", help="Cetak daftar partisi JSON")
+    parser.add_argument("--info", action="store_true", help="Info aplikasi")
+    args = parser.parse_args(argv)
+
+    if args.info:
+        for key, value in app_info_rows():
+            print(f"{key} : {value}")
+        return 0
+    if args.self_test or TEST_MODE:
+        self_test()
+        return 0
+    if args.list:
+        print(json.dumps(list_disks(), indent=2, ensure_ascii=False))
+        return 0
+    install_wheel_guard()
+    apply_css()
+    app = DiskManagerApp()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

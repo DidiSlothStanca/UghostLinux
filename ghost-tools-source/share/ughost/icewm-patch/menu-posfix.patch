@@ -1,0 +1,83 @@
+--- a/src/ypopup.h	2025-04-22 01:43:35.000000000 +0700
++++ b/src/ypopup.h	2026-11-29 00:44:37.353019358 +0700
+@@ -55,6 +55,7 @@
+     virtual void deactivatePopup();
+ 
+     unsigned int popupFlags() const { return fFlags; }
++    YWindow *forWindow() const { return fForWindow; }
+ 
+     YPopupWindow *prevPopup() const { return fPrevPopup; }
+     void setPrevPopup(YPopupWindow *prevPopup) { fPrevPopup = prevPopup; }
+--- a/src/ymenu.cc	2025-04-22 01:43:35.000000000 +0700
++++ b/src/ymenu.cc	2026-11-29 00:52:08.023450875 +0700
+@@ -387,40 +387,38 @@
+ }
+ 
+ void YMenu::handleButton(const XButtonEvent &button) {
+-    if (button.button == Button5) {
++    if (button.button == Button5 || button.button == Button4) {
+         if (button.type == ButtonPress && itemCount() > 0) {
+             if (inrange(button.x_root, x(), x() + int(width()) - 1)) {
+-                const int itemHeight = height() / itemCount();
+-                const int fontHeight = menuFont ? menuFont->height() : 0;
+-                const int stepSize = max(fontHeight, itemHeight);
+-                hideSubmenu();
+-                setPosition(x(), clamp(y() - (int)(button.state & ShiftMask ?
+-                                                   3 * stepSize : stepSize),
+-                                       button.y_root - (int)height() + 1,
+-                                       button.y_root));
+-                if (menuMouseTracking)
+-                    trackMotion(clamp(button.x_root, x() + 2, x() + (int)width() - 3),
+-                                button.y_root, button.state, true);
+-                focusItem(findItem(button.x_root - x(),
+-                                   button.y_root - y()));
+-            }
+-        }
+-    } else if (button.button == Button4) {
+-        if (button.type == ButtonPress && itemCount() > 0) {
+-            if (inrange(button.x_root, x(), x() + int(width()) - 1)) {
+-                const int itemHeight = height() / itemCount();
+-                const int fontHeight = menuFont ? menuFont->height() : 0;
+-                const int stepSize = max(fontHeight, itemHeight);
+-                hideSubmenu();
+-                setPosition(x(), clamp(y() + (int)(button.state & ShiftMask ?
+-                                                   3 * stepSize : stepSize),
+-                                       button.y_root - (int)height() + 1,
+-                                       button.y_root));
+-                if (menuMouseTracking)
+-                    trackMotion(clamp(button.x_root, x() + 2, x() + (int)width() - 3),
+-                                button.y_root, button.state, true);
+-                focusItem(findItem(button.x_root - x(),
+-                                   button.y_root - y()));
++                if (dynamic_cast<YMenu*>(forWindow()) == nullptr) {
++                    // Root menu: jangan geser jendela menu. Wheel hanya
++                    // memindahkan highlight satu item (3 item dengan Shift).
++                    const int step = (button.state & ShiftMask) ? 3 : 1;
++                    const int delta = (button.button == Button5) ? step : -step;
++                    const int selected =
++                        (selectedItem >= 0) ? selectedItem :
++                        findItem(button.x_root - x(), button.y_root - y());
++                    hideSubmenu();
++                    focusItem(clamp(selected + delta, 0, itemCount() - 1));
++                } else {
++                    // Submenu: biarkan perilaku wheel bawaan IceWM.
++                    const int itemHeight = height() / itemCount();
++                    const int fontHeight = menuFont ? menuFont->height() : 0;
++                    const int stepSize = max(fontHeight, itemHeight);
++                    hideSubmenu();
++                    setPosition(x(), clamp(y() + (button.button == Button5 ?
++                                                -1 : 1) *
++                                               (int)(button.state & ShiftMask ?
++                                                     3 * stepSize : stepSize),
++                                           button.y_root - (int)height() + 1,
++                                           button.y_root));
++                    if (menuMouseTracking)
++                        trackMotion(clamp(button.x_root, x() + 2,
++                                          x() + (int)width() - 3),
++                                    button.y_root, button.state, true);
++                    focusItem(findItem(button.x_root - x(),
++                                       button.y_root - y()));
++                }
+             }
+         }
+     } else if (button.button) {

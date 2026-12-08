@@ -1,0 +1,50 @@
+--- a/src/ymenu.cc
++++ b/src/ymenu.cc
+@@ -387,40 +387,16 @@
+ }
+ 
+ void YMenu::handleButton(const XButtonEvent &button) {
+-    if (button.button == Button5) {
++    if (button.button == Button5 || button.button == Button4) {
+         if (button.type == ButtonPress && itemCount() > 0) {
+             if (inrange(button.x_root, x(), x() + int(width()) - 1)) {
+-                const int itemHeight = height() / itemCount();
+-                const int fontHeight = menuFont ? menuFont->height() : 0;
+-                const int stepSize = max(fontHeight, itemHeight);
++                const int step = (button.state & ShiftMask) ? 3 : 1;
++                const int delta = (button.button == Button5) ? step : -step;
++                const int selected =
++                    (selectedItem >= 0) ? selectedItem :
++                    findItem(button.x_root - x(), button.y_root - y());
+                 hideSubmenu();
+-                setPosition(x(), clamp(y() - (int)(button.state & ShiftMask ?
+-                                                   3 * stepSize : stepSize),
+-                                       button.y_root - (int)height() + 1,
+-                                       button.y_root));
+-                if (menuMouseTracking)
+-                    trackMotion(clamp(button.x_root, x() + 2, x() + (int)width() - 3),
+-                                button.y_root, button.state, true);
+-                focusItem(findItem(button.x_root - x(),
+-                                   button.y_root - y()));
+-            }
+-        }
+-    } else if (button.button == Button4) {
+-        if (button.type == ButtonPress && itemCount() > 0) {
+-            if (inrange(button.x_root, x(), x() + int(width()) - 1)) {
+-                const int itemHeight = height() / itemCount();
+-                const int fontHeight = menuFont ? menuFont->height() : 0;
+-                const int stepSize = max(fontHeight, itemHeight);
+-                hideSubmenu();
+-                setPosition(x(), clamp(y() + (int)(button.state & ShiftMask ?
+-                                                   3 * stepSize : stepSize),
+-                                       button.y_root - (int)height() + 1,
+-                                       button.y_root));
+-                if (menuMouseTracking)
+-                    trackMotion(clamp(button.x_root, x() + 2, x() + (int)width() - 3),
+-                                button.y_root, button.state, true);
+-                focusItem(findItem(button.x_root - x(),
+-                                   button.y_root - y()));
++                focusItem(clamp(selected + delta, 0, itemCount() - 1));
+             }
+         }
+     } else if (button.button) {
